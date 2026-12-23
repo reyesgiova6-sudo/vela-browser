@@ -8,6 +8,15 @@ license = "MIT"
 repository = "https://github.com/reyesgiova6-sudo/vela-browser"
 build = "build.rs"
 
+[lib]
+name = "vela"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "vela"
+path = "src/main.rs"
+
 [dependencies]
 wry = { version = "0.58.2", default-features = false }
 tao = "0.38.0"

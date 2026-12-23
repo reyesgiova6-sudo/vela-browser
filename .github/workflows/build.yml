@@ -32,6 +32,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/vela.exe dist/Vela.exe
+          if (Test-Path target/release/vela.dll) { Copy-Item target/release/vela.dll dist/vela.dll }
           Compress-Archive -Path dist/Vela.exe -DestinationPath dist/Vela-windows-x64.zip -Force
 
       - name: Subir artefacto
@@ -44,5 +45,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: dist/Vela-windows-x64.zip
           generate_release_notes: true
