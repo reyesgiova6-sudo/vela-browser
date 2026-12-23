@@ -44,7 +44,7 @@
     activeTabId: 0,
     settings: {
       theme: 'dark', accent: 'amber', search_engine: 'ddg', shield_enabled: true,
-      strict_tracking: true, restore_session: true, strip_tracking: true, shield_exceptions: []
+      strict_tracking: true, restore_session: true, shield_exceptions: []
     },
     bookmarks: [],
     downloads: [],
@@ -904,7 +904,6 @@
         <p>Protección activa desde el primer segundo, sin configuraciones eternas ni complementos que espiar.</p>
         ${toggleRow('shield_enabled', 'Escudo de Vela', 'Bloquea anuncios y rastreadores con una lista local de dominios. Puedes desactivarlo por sitio desde el escudo.')}
         ${toggleRow('strict_tracking', 'Prevención de rastreo estricta', 'Capa adicional de WebView2 que limita rastreadores entre sitios. Si alguna página se comporta raro, pruébala en modo equilibrado.')}
-        ${toggleRow('strip_tracking', 'Limpiar parámetros de seguimiento', 'Quita utm_*, fbclid, gclid y similares de la dirección visible y de los enlaces que copies.')}
         ${toggleRow('restore_session', 'Restaurar pestañas al abrir', 'Vela recuerda las pestañas que tenías abiertas y las devuelve en el próximo inicio.')}
         <div class="stat-strip">
           <div class="stat"><b>${formatNum(state.stats?.blockedToday || 0)}</b><span>Bloqueados hoy</span></div>

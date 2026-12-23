@@ -207,6 +207,15 @@
   try {
     const clone = candidate.cloneNode(true);
     for (const el of clone.querySelectorAll(JUNK)) el.remove();
+    // Evita duplicar el título y la firma que ya pinta la cabecera del lector.
+    const wantedTitle = title.trim().toLowerCase();
+    for (const h of Array.from(clone.querySelectorAll('h1'))) {
+      const t = (h.textContent || '').trim().toLowerCase();
+      if (!t || t === wantedTitle) h.remove();
+    }
+    for (const el of Array.from(clone.querySelectorAll('.byline, [class*="byline"], p:has([rel="author"]), .post-meta, .article-meta, .entry-meta'))) {
+      el.remove();
+    }
     content = document.createDocumentFragment();
     for (const child of clone.childNodes) {
       const cleaned = cleanNode(child);

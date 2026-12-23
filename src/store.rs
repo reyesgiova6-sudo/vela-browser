@@ -54,7 +54,6 @@ pub struct Settings {
     pub shield_enabled: bool,
     pub strict_tracking: bool,
     pub restore_session: bool,
-    pub strip_tracking: bool,
     /// Dominios donde el usuario desactivó el escudo.
     pub shield_exceptions: Vec<String>,
 }
@@ -68,7 +67,6 @@ impl Default for Settings {
             shield_enabled: true,
             strict_tracking: true,
             restore_session: true,
-            strip_tracking: true,
             shield_exceptions: Vec::new(),
         }
     }
@@ -186,9 +184,17 @@ impl Storage {
                 persistent: false,
             }
         } else {
-            let base = dirs::data_local_dir()
-                .unwrap_or_else(|| std::env::temp_dir())
-                .join("Vela");
+            // Permite aislar el perfil en desarrollo, pruebas o uso portable.
+            let base = std::env::var("VELA_DATA_DIR")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    dirs::data_local_dir()
+                        .unwrap_or_else(|| std::env::temp_dir())
+                        .join("Vela")
+                });
             let _ = fs::create_dir_all(&base);
             Self {
                 root: base,

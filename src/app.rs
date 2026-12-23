@@ -1189,18 +1189,12 @@ impl App {
                     self.settings.search_engine = v.to_string();
                 }
             }
-            for key in [
-                "shield_enabled",
-                "strict_tracking",
-                "restore_session",
-                "strip_tracking",
-            ] {
+            for key in ["shield_enabled", "strict_tracking", "restore_session"] {
                 if let Some(v) = obj.get(key).and_then(Value::as_bool) {
                     match key {
                         "shield_enabled" => self.settings.shield_enabled = v,
                         "strict_tracking" => self.settings.strict_tracking = v,
                         "restore_session" => self.settings.restore_session = v,
-                        "strip_tracking" => self.settings.strip_tracking = v,
                         _ => {}
                     }
                 }
