@@ -575,8 +575,8 @@ kbd {
   overflow-y: auto;
   overflow-x: hidden;
   background:
-    radial-gradient(1100px 600px at 50% -12%, color-mix(in srgb, var(--accent) 17%, transparent), transparent 62%),
-    radial-gradient(760px 480px at 100% 100%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 66%),
+    radial-gradient(1100px 600px at 50% -12%, color-mix(in srgb, var(--accent) 18%, var(--bg)), var(--bg) 64%),
+    radial-gradient(760px 480px at 100% 100%, color-mix(in srgb, var(--accent) 8%, var(--bg)), var(--bg) 66%),
     var(--bg);
 }
 #newtab::before {
@@ -785,7 +785,7 @@ kbd {
   overflow-y: auto;
   overflow-x: hidden;
   background:
-    radial-gradient(1000px 520px at 50% -12%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 62%),
+    radial-gradient(1000px 520px at 50% -12%, color-mix(in srgb, var(--accent) 11%, var(--bg)), var(--bg) 62%),
     var(--bg);
 }
 
@@ -984,6 +984,7 @@ kbd {
   text-transform: uppercase;
   color: var(--faint);
 }
+.hist-date::before { content: ''; width: 14px; height: 1px; background: var(--line-strong); flex: none; }
 .hist-date::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .list-row {
   display: flex;

@@ -211,7 +211,7 @@ impl App {
         } else {
             storage.load_bookmarks()
         };
-        let mut history = if private {
+        let history = if private {
             Vec::new()
         } else {
             storage.load_history()
@@ -261,7 +261,7 @@ impl App {
         let mut next_tab_id: u64 = 1;
         let mut active: usize = 0;
 
-        let mut push_tab = |url: String, tabs: &mut Vec<Tab>, next_id: &mut u64| {
+        let push_tab = |url: String, tabs: &mut Vec<Tab>, next_id: &mut u64| {
             let id = *next_id;
             *next_id += 1;
             let (title, favicon) = if url.is_empty() {

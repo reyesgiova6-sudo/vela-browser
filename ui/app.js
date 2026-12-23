@@ -326,12 +326,19 @@
 
     const sites = (state.topSites || []).slice(0, 6);
     if (!sites.length) {
-      els.ntTiles.innerHTML = `<div class="tiles-empty">${icon('sparkles')}<span>Aquí aparecerán tus sitios frecuentes y favoritos. Navega un poco y Vela los recordará solo en este equipo.</span></div>`;
+      const emptyText = priv
+        ? 'En una ventana privada no se guardan sitios frecuentes ni historial. Lo que navegues aquí desaparece al cerrar.'
+        : 'Aquí aparecerán tus sitios frecuentes y favoritos. Navega un poco y Vela los recordará solo en este equipo.';
+      els.ntTiles.innerHTML = `<div class="tiles-empty">${icon(priv ? 'eye-off' : 'sparkles')}<span>${emptyText}</span></div>`;
       return;
     }
     els.ntTiles.innerHTML = sites.map((site) => {
-      const title = site.title || hostOf(site.url) || site.url;
-      return `<button class="tile" type="button" data-url="${esc(site.url)}" title="${esc(title)}">
+      const host = hostOf(site.url) || '';
+      let title = String(site.title || host || site.url || '').trim();
+      title = title.replace(/\s+[—–|-]\s+.*$/, '').trim();
+      if (!title || title.length > 26) title = host || title;
+      if (title.length > 26) title = title.slice(0, 25) + '…';
+      return `<button class="tile" type="button" data-url="${esc(site.url)}" title="${esc(site.title || host || site.url)}">
         ${favHtml(site, 'tile-icon')}
         <span class="tile-title">${esc(title)}</span>
       </button>`;
@@ -490,6 +497,9 @@
     addMatching(rest, seen, 'history', 'Historial', 'Historial', state.history || [], q, 5);
     addMatching(rest, seen, 'site', 'Sitios frecuentes', 'Sitio', state.topSites || [], q, 3);
     rest.sort((a, b) => (b.score || 0) - (a.score || 0));
+    // Reagrupa por secciones para que nunca se repita una etiqueta de grupo.
+    const order = ['Pestañas abiertas', 'Favoritos', 'Historial', 'Sitios frecuentes'];
+    rest.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
     return [head, ...rest].slice(0, 10);
   }
 
@@ -875,7 +885,7 @@
         </div>
         <div class="field-label">Color de acento</div>
         <div class="swatches" role="group" aria-label="Color de acento">
-          ${accents.map(([id, label]) => `<button type="button" class="swatch ${s.accent === id ? 'active' : ''}" data-action="set-setting" data-key="accent" data-value="${id}" title="${esc(label)}" aria-label="Acento ${esc(label)}" aria-pressed="${s.accent === id}">${icon('check')}</button>`).join('')}
+          ${accents.map(([id, label]) => `<button type="button" class="swatch ${s.accent === id ? 'active' : ''}" data-accent="${id}" data-action="set-setting" data-key="accent" data-value="${id}" title="${esc(label)}" aria-label="Acento ${esc(label)}" aria-pressed="${s.accent === id}">${icon('check')}</button>`).join('')}
         </div>
       </section>
 

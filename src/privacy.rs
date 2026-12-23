@@ -194,7 +194,7 @@ pub fn attach_blocker(
                 let headers = HSTRING::from("Content-Type: text/plain\r\nContent-Length: 0\r\n");
                 let reason = HSTRING::from("Forbidden");
                 let response = env_for_handler.CreateWebResourceResponse(
-                    None::<IStream>,
+                    None::<&IStream>,
                     403,
                     &reason,
                     &headers,

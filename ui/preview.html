@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es" data-theme="dark" data-accent="amber">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vela — vista previa</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Vista previa local con datos simulados. No forma parte del ejecutable. -->
+  <div id="preview-root"></div>
+  <script>
+    // Carga el mismo HTML que usa la app, sustituyendo solo el script por mock + app.
+    fetch('index.html').then(r => r.text()).then(html => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('script').forEach(s => s.remove());
+      document.getElementById('preview-root').replaceWith(...doc.body.childNodes);
+      const mock = document.createElement('script'); mock.src = 'mock.js'; document.body.appendChild(mock);
+      const app = document.createElement('script'); app.src = 'app.js'; document.body.appendChild(app);
+    });
+  </script>
+</body>
+</html>
