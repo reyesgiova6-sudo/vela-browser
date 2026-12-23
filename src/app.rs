@@ -11,7 +11,7 @@ use tao::event_loop::EventLoopProxy;
 use tao::window::{Theme as TaoTheme, Window};
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, Rect, Theme as WryTheme,
-    WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 use crate::privacy::{self, GlobalPrivacy, TabPrivacy};
@@ -251,7 +251,7 @@ impl App {
             .with_browser_accelerator_keys(false)
             .with_focused(true)
             .with_ipc_handler(move |request| {
-                let _ = chrome_proxy.send(AppEvent::ChromeIpc(request.body().clone()));
+                let _ = chrome_proxy.send_event(AppEvent::ChromeIpc(request.body().clone()));
             })
             .build_as_child(window)
             .map_err(|e| format!("No se pudo crear la interfaz de Vela: {e}"))?;
@@ -526,28 +526,28 @@ impl App {
                     || nav_url.starts_with("blob:")
                     || nav_url == "about:blank"
                 {
-                    let _ = proxy_nav.send(AppEvent::NavigateRequested {
+                    let _ = proxy_nav.send_event(AppEvent::NavigateRequested {
                         tab_id,
                         url: nav_url,
                     });
                     true
                 } else {
-                    let _ = proxy_nav.send(AppEvent::OpenExternal { url: nav_url });
+                    let _ = proxy_nav.send_event(AppEvent::OpenExternal { url: nav_url });
                     false
                 }
             })
             .with_new_window_req_handler(move |new_url, _features| {
-                let _ = proxy_nw.send(AppEvent::NewTab { url: new_url });
+                let _ = proxy_nw.send_event(AppEvent::NewTab { url: new_url });
                 NewWindowResponse::Deny
             })
             .with_document_title_changed_handler(move |title| {
-                let _ = proxy_title.send(AppEvent::TitleChanged {
+                let _ = proxy_title.send_event(AppEvent::TitleChanged {
                     tab_id,
                     title,
                 });
             })
             .with_on_page_load_handler(move |event, url| {
-                let _ = proxy_load.send(AppEvent::PageLoad {
+                let _ = proxy_load.send_event(AppEvent::PageLoad {
                     tab_id,
                     started: matches!(event, PageLoadEvent::Started),
                     url,
@@ -564,7 +564,7 @@ impl App {
                     .and_then(|s| s.to_str())
                     .unwrap_or(&filename)
                     .to_string();
-                let _ = proxy_dl.send(AppEvent::DownloadStarted {
+                let _ = proxy_dl.send_event(AppEvent::DownloadStarted {
                     id: store::new_id("d"),
                     url: dl_url,
                     filename: actual_name,
@@ -573,14 +573,14 @@ impl App {
                 true
             })
             .with_download_completed_handler(move |dl_url, path, success| {
-                let _ = proxy_dlc.send(AppEvent::DownloadFinished {
+                let _ = proxy_dlc.send_event(AppEvent::DownloadFinished {
                     url: dl_url,
                     path: path.map(|p| p.to_string_lossy().to_string()),
                     success,
                 });
             })
             .with_permission_handler(move |kind: PermissionKind| {
-                let _ = proxy_perm.send(AppEvent::PermissionDenied {
+                let _ = proxy_perm.send_event(AppEvent::PermissionDenied {
                     kind: kind.to_string(),
                 });
                 PermissionResponse::Deny
@@ -591,7 +591,7 @@ impl App {
                     let ok = value.get("source").and_then(Value::as_str) == Some("page")
                         && value.get("token").and_then(Value::as_str) == Some(token_ipc.as_str());
                     if ok {
-                        let _ = proxy_ipc.send(AppEvent::ContentIpc(tab_id, body));
+                        let _ = proxy_ipc.send_event(AppEvent::ContentIpc(tab_id, body));
                     }
                 }
             });
@@ -815,10 +815,15 @@ impl App {
         if idx >= self.tabs.len() {
             return;
         }
-        if let Some(wv) = &self.tabs[idx].webview {
-            self.tabs[idx].can_go_back = wv.can_go_back().unwrap_or(false);
-            self.tabs[idx].can_go_forward = wv.can_go_forward().unwrap_or(false);
-        }
+        let (back, forward) = match &self.tabs[idx].webview {
+            Some(wv) => (
+                wv.can_go_back().unwrap_or(false),
+                wv.can_go_forward().unwrap_or(false),
+            ),
+            None => (false, false),
+        };
+        self.tabs[idx].can_go_back = back;
+        self.tabs[idx].can_go_forward = forward;
     }
 
     fn navigate_active(&mut self, text: &str, window: &Window) {

@@ -8,7 +8,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{take_pwstr, ClearBrowsingDataCompletedHandler, WebResourceRequestedEventHandler};
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::System::Com::IStream;
-use wry::WebView;
+use wry::{WebView, WebViewExtWindows};
 
 use crate::app::AppEvent;
 use crate::urls::{base_domain, host_of};
@@ -214,7 +214,7 @@ pub fn attach_blocker(
                     Err(_) => true,
                 };
                 if should_notify {
-                    let _ = proxy.send(AppEvent::Blocked(tab_id));
+                    let _ = proxy.send_event(AppEvent::Blocked { tab_id });
                 }
                 Ok(())
             },

@@ -1,2 +1,208 @@
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><title>Vela</title><link rel="stylesheet" href="styles.css"></head><body><div id="app">Vela</div><script src="app.js"></script></body></html>
+<html lang="es" data-theme="dark" data-accent="amber">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Vela</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Sprite de iconos (trazos estilo Lucide, dibujados a mano para Vela) -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-flame" viewBox="0 0 64 64"><path d="M32 6C24.5 16.5 14 24.5 14 37.5a18 18 0 0 0 36 0C50 24.5 39.5 16.5 32 6Zm0 14c4.4 6.2 8 11 8 16.6a8 8 0 0 1-16 0c0-5.6 3.6-10.4 8-16.6Z" fill="currentColor" stroke="none" fill-rule="evenodd"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.6 2.95 5.98 6.6.96-4.78 4.66 1.13 6.58L12 17.67 6.1 20.78l1.13-6.58L2.45 9.54l6.6-.96L12 2.6Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5.2L12 2 4 5.2V12c0 6 8 10 8 10Z"/><path d="m8.8 12.1 2.2 2.2 4.3-4.5"/></symbol>
+    <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M19.7 14c.2-1 .3-1.8.3-2V5.2L12 2 4 5.2V12c0 2.6 1.5 4.9 3.5 6.5"/><path d="M12 22s2.7-1.35 4.8-3.7"/><path d="m3 3 18 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5.5A2.5 2.5 0 0 1 7.5 3h9A2.5 2.5 0 0 1 19 5.5V21Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1.5 14h5"/><path d="M9.5 8h5"/><path d="M17.5 16h5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4.2A1.2 1.2 0 0 1 9.2 3h5.6A1.2 1.2 0 0 1 16 4.2V6"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></symbol>
+    <symbol id="i-reader" viewBox="0 0 24 24"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2Z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m4.9 19.1 1.4-1.4"/><path d="m17.7 6.3 1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M7 16h10"/></symbol>
+    <symbol id="i-command" viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3Z"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.9 9.9a3 3 0 1 0 4.2 4.2"/><path d="M10.7 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13.2 13.2 0 0 1-1.7 2.7"/><path d="M6.6 6.6A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="m2 2 20 20"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/><path d="M12 2v10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></symbol>
+  </svg>
+
+  <div id="app" data-full="true" data-view="newtab">
+    <header id="chrome">
+      <div id="tabstrip" aria-label="Pestañas">
+        <div id="tabs" role="tablist" aria-label="Pestañas abiertas"></div>
+        <button id="newTabBtn" class="icon-btn tab-add" type="button" title="Nueva pestaña (Ctrl+T)" aria-label="Nueva pestaña">
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+        </button>
+        <div class="tabstrip-spacer"></div>
+        <div id="privatePill" class="private-pill" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-eye-off"></use></svg>
+          <span>Privada</span>
+        </div>
+      </div>
+
+      <div id="toolbar" aria-label="Barra de navegación">
+        <div class="nav-group">
+          <button id="backBtn" class="icon-btn" type="button" title="Atrás (Alt+←)" aria-label="Atrás">
+            <svg class="icon" aria-hidden="true"><use href="#i-back"></use></svg>
+          </button>
+          <button id="forwardBtn" class="icon-btn" type="button" title="Adelante (Alt+→)" aria-label="Adelante">
+            <svg class="icon" aria-hidden="true"><use href="#i-forward"></use></svg>
+          </button>
+          <button id="reloadBtn" class="icon-btn" type="button" title="Recargar (Ctrl+R)" aria-label="Recargar">
+            <svg class="icon" aria-hidden="true"><use id="reloadIcon" href="#i-reload"></use></svg>
+          </button>
+        </div>
+
+        <div id="omnibox" class="omnibox">
+          <span id="siteIcon" class="site-icon" aria-hidden="true">
+            <svg class="icon"><use id="siteIconUse" href="#i-globe"></use></svg>
+          </span>
+          <input id="urlInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 placeholder="Buscar en la web o escribir una dirección" aria-label="Buscar en la web o escribir una dirección">
+          <button id="readerBtn" class="icon-btn sm" type="button" title="Modo lectura" aria-label="Modo lectura" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-reader"></use></svg>
+          </button>
+          <button id="bookmarkBtn" class="icon-btn sm" type="button" title="Añadir a favoritos (Ctrl+D)" aria-label="Añadir a favoritos">
+            <svg class="icon" aria-hidden="true"><use href="#i-star"></use></svg>
+          </button>
+          <button id="shieldBtn" class="shield-chip" type="button" title="Escudo de Vela" aria-label="Abrir escudo de privacidad">
+            <svg class="icon" aria-hidden="true"><use id="shieldIconUse" href="#i-shield"></use></svg>
+            <span id="shieldCount" class="shield-count" hidden>0</span>
+          </button>
+        </div>
+
+        <div class="tool-group">
+          <button id="downloadsBtn" class="icon-btn" type="button" title="Descargas (Ctrl+J)" aria-label="Descargas">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+            <span id="dlDot" class="dot" hidden></span>
+          </button>
+          <button id="bookmarksBtn" class="icon-btn" type="button" title="Favoritos (Ctrl+B)" aria-label="Favoritos">
+            <svg class="icon" aria-hidden="true"><use href="#i-bookmark"></use></svg>
+          </button>
+          <button id="menuBtn" class="icon-btn" type="button" title="Menú de Vela" aria-label="Menú de Vela">
+            <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="findbar" class="findbar" hidden>
+        <span class="find-label">Buscar en la página</span>
+        <div class="find-input-wrap">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="findInput" type="text" autocomplete="off" spellcheck="false" placeholder="Escribe para buscar…" aria-label="Buscar en la página">
+          <span id="findCount" class="find-count" aria-live="polite"></span>
+        </div>
+        <button id="findPrevBtn" class="icon-btn sm" type="button" title="Coincidencia anterior (Shift+Enter)" aria-label="Anterior">
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+        </button>
+        <button id="findNextBtn" class="icon-btn sm" type="button" title="Siguiente coincidencia (Enter)" aria-label="Siguiente">
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"></use></svg>
+        </button>
+        <button id="findCloseBtn" class="icon-btn sm" type="button" title="Cerrar (Esc)" aria-label="Cerrar búsqueda">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <div id="loadingBar" class="loading-bar" hidden aria-hidden="true"></div>
+    </header>
+
+    <main id="stage">
+      <!-- Nueva pestaña -->
+      <section id="newtab" aria-label="Nueva pestaña">
+        <div class="newtab-inner">
+          <div class="newtab-top">
+            <div class="brand-lockup">
+              <span class="brand-mark"><svg class="icon"><use href="#i-flame"></use></svg></span>
+              <span class="brand-word">vela</span>
+            </div>
+            <div id="newtabBadge" class="privacy-badge">
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+              <span id="newtabBadgeText">Privacidad por diseño</span>
+            </div>
+          </div>
+
+          <div class="newtab-hero">
+            <div id="newtabEyebrow" class="eyebrow">Tu navegador, sin ruido</div>
+            <h1 id="newtabTitle">Navega sin <em>ruido</em>.</h1>
+            <p id="newtabSubtitle" class="subtitle">Rápido, minimalista y privado por defecto. Sin anuncios, sin rastreadores, sin cuentas. Solo tú y la web.</p>
+
+            <div class="hero-search">
+              <div class="hero-search-box">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <input id="newtabInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                       placeholder="Busca o escribe una dirección…" aria-label="Buscar o escribir una dirección">
+                <button id="newtabGo" class="search-go" type="button" title="Buscar o abrir" aria-label="Buscar o abrir">
+                  <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+                </button>
+              </div>
+              <div id="ntDrop" class="suggest-list dropdown" hidden></div>
+            </div>
+
+            <div id="ntTiles" class="tiles" aria-label="Sitios frecuentes"></div>
+          </div>
+
+          <div class="newtab-footer">
+            <div class="pulse-cards">
+              <div class="pulse" title="Anuncios y rastreadores bloqueados hoy">
+                <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+                <span><b id="ntBlockedToday">0</b> bloqueados hoy</span>
+              </div>
+              <div class="pulse" title="Total acumulado en este perfil">
+                <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                <span><b id="ntBlockedTotal">0</b> en total</span>
+              </div>
+              <button id="ntPrivateBtn" class="pulse pulse-btn" type="button" title="Abrir una ventana privada aislada">
+                <svg class="icon" aria-hidden="true"><use href="#i-eye-off"></use></svg>
+                <span>Ventana privada</span>
+              </button>
+            </div>
+            <div class="kbd-hints" aria-hidden="true">
+              <span><kbd>Ctrl</kbd> <kbd>K</kbd> Comandos</span>
+              <span><kbd>Ctrl</kbd> <kbd>L</kbd> Dirección</span>
+              <span><kbd>Ctrl</kbd> <kbd>T</kbd> Nueva pestaña</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Overlay: omnibox, paneles, paleta de comandos -->
+      <section id="overlay" hidden>
+        <div id="omniPanel" class="omni-panel" hidden></div>
+        <div id="panel" class="panel" hidden></div>
+      </section>
+    </main>
+
+    <div id="modalRoot"></div>
+    <div id="toasts" aria-live="polite" aria-atomic="false"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

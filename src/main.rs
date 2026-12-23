@@ -8,10 +8,10 @@ mod urls;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, Theme as TaoTheme, WindowBuilder};
 
-use app::App;
+use app::{App, AppEvent};
 
 struct Options {
     private: bool,
@@ -73,7 +73,7 @@ fn main() {
 }
 
 fn run(opts: Options) -> Result<(), String> {
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let icon = Icon::from_rgba(
         include_bytes!("../assets/icon_64.rgba").to_vec(),
         64,
