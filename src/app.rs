@@ -1,0 +1,1958 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tao::dpi::{PhysicalPosition, PhysicalSize};
+use tao::event_loop::EventLoopProxy;
+use tao::window::{Theme as TaoTheme, Window};
+use wry::{
+    NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, Rect, Theme as WryTheme,
+    WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+};
+
+use crate::privacy::{self, GlobalPrivacy, TabPrivacy};
+use crate::scripts;
+use crate::store::{
+    self, add_history, is_restorable_url, top_sites, update_history_favicon, update_history_title,
+    Bookmark, DownloadItem, HistoryEntry, Session, Settings, Stats, Storage,
+};
+use crate::urls::{
+    self, clean_url, engine_by_id, extract_filename, host_of, is_site_exception, is_web_url,
+    parse_omnibox, title_from_url, ENGINES,
+};
+
+pub const HEADER_H: f64 = 86.0;
+pub const FIND_H: f64 = 46.0;
+
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    ChromeIpc(String),
+    ContentIpc(u64, String),
+    PageLoad {
+        tab_id: u64,
+        started: bool,
+        url: String,
+    },
+    TitleChanged {
+        tab_id: u64,
+        title: String,
+    },
+    NavigateRequested {
+        tab_id: u64,
+        url: String,
+    },
+    NewTab {
+        url: String,
+    },
+    DownloadStarted {
+        id: String,
+        url: String,
+        filename: String,
+        path: String,
+    },
+    DownloadFinished {
+        url: String,
+        path: Option<String>,
+        success: bool,
+    },
+    Blocked {
+        tab_id: u64,
+    },
+    PermissionDenied {
+        kind: String,
+    },
+    OpenExternal {
+        url: String,
+    },
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub zoom: f64,
+    pub reader: bool,
+    pub can_reader: bool,
+    pub blocked: u32,
+    pub webview: Option<WebView>,
+    pub privacy: Arc<TabPrivacy>,
+    pub last_recorded_url: String,
+}
+
+impl Tab {
+    fn new(id: u64, url: String, title: String, favicon: Option<String>) -> Self {
+        Self {
+            id,
+            url,
+            title,
+            favicon,
+            loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom: 1.0,
+            reader: false,
+            can_reader: false,
+            blocked: 0,
+            webview: None,
+            privacy: Arc::new(TabPrivacy::new()),
+            last_recorded_url: String::new(),
+        }
+    }
+
+    fn is_newtab(&self) -> bool {
+        self.url.is_empty()
+    }
+}
+
+pub struct App {
+    // Los WebViews deben destruirse antes que el WebContext.
+    pub tabs: Vec<Tab>,
+    pub chrome: WebView,
+    pub context: WebContext,
+
+    pub storage: Storage,
+    pub private: bool,
+    pub settings: Settings,
+    pub bookmarks: Vec<Bookmark>,
+    pub history: Vec<HistoryEntry>,
+    pub downloads: Vec<DownloadItem>,
+    pub stats: Stats,
+
+    pub active: usize,
+    pub next_tab_id: u64,
+    pub closed_tabs: VecDeque<String>,
+    pub proxy: EventLoopProxy<AppEvent>,
+    pub global_privacy: Arc<GlobalPrivacy>,
+    pub token: String,
+
+    pub overlay_open: bool,
+    pub find_open: bool,
+    pub last_find: Option<(String, bool)>,
+    pub chrome_ready: bool,
+    pub window_size: PhysicalSize<u32>,
+    pub scale_factor: f64,
+
+    pub history_rev: u64,
+    dirty_history: bool,
+    dirty_session: bool,
+    dirty_stats: bool,
+    last_stats_save: Instant,
+    pub quitting: bool,
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seed = nanos ^ ((std::process::id() as u128) << 64);
+        bytes.copy_from_slice(&seed.to_le_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn resolve_dark(theme: &str, window: &Window) -> bool {
+    match theme {
+        "light" => false,
+        "dark" => true,
+        _ => !matches!(window.theme(), TaoTheme::Light),
+    }
+}
+
+fn wry_theme(dark: bool) -> WryTheme {
+    if dark {
+        WryTheme::Dark
+    } else {
+        WryTheme::Light
+    }
+}
+
+fn tao_theme(theme: &str) -> Option<TaoTheme> {
+    match theme {
+        "dark" => Some(TaoTheme::Dark),
+        "light" => Some(TaoTheme::Light),
+        _ => None,
+    }
+}
+
+fn bg_rgba(dark: bool) -> (u8, u8, u8, u8) {
+    if dark {
+        (11, 13, 16, 255)
+    } else {
+        (246, 241, 231, 255)
+    }
+}
+
+impl App {
+    pub fn new(
+        window: &Window,
+        proxy: EventLoopProxy<AppEvent>,
+        private: bool,
+        initial_urls: Vec<String>,
+    ) -> Result<Self, String> {
+        let storage = Storage::open(private);
+        let settings = if private {
+            Settings::default()
+        } else {
+            storage.load_settings()
+        };
+        let bookmarks = if private {
+            Vec::new()
+        } else {
+            storage.load_bookmarks()
+        };
+        let mut history = if private {
+            Vec::new()
+        } else {
+            storage.load_history()
+        };
+        let downloads = if private {
+            Vec::new()
+        } else {
+            storage.load_downloads()
+        };
+        let stats = if private {
+            Stats::default()
+        } else {
+            storage.load_stats()
+        };
+
+        let window_size = window.inner_size();
+        let scale_factor = window.scale_factor();
+        let dark = resolve_dark(&settings.theme, window);
+        let token = random_token();
+        let global_privacy = Arc::new(GlobalPrivacy::new(settings.shield_enabled));
+
+        let mut context = WebContext::new(Some(storage.profile_dir()));
+
+        // --- WebView de la interfaz (chrome) -------------------------------
+        let chrome_proxy = proxy.clone();
+        let chrome = WebViewBuilder::new_with_web_context(&mut context)
+            .with_custom_protocol("vela".into(), |_id, request| {
+                scripts::serve_asset(request.uri().path())
+            })
+            .with_url("http://vela.localhost/index.html")
+            .with_bounds(Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(window_size.width as i32, window_size.height as i32).into(),
+            })
+            .with_background_color(bg_rgba(dark))
+            .with_theme(wry_theme(dark))
+            .with_browser_accelerator_keys(false)
+            .with_focused(true)
+            .with_ipc_handler(move |request| {
+                let _ = chrome_proxy.send(AppEvent::ChromeIpc(request.body().clone()));
+            })
+            .build_as_child(window)
+            .map_err(|e| format!("No se pudo crear la interfaz de Vela: {e}"))?;
+
+        // --- Pestañas iniciales --------------------------------------------
+        let mut tabs: Vec<Tab> = Vec::new();
+        let mut next_tab_id: u64 = 1;
+        let mut active: usize = 0;
+
+        let mut push_tab = |url: String, tabs: &mut Vec<Tab>, next_id: &mut u64| {
+            let id = *next_id;
+            *next_id += 1;
+            let (title, favicon) = if url.is_empty() {
+                ("Nueva pestaña".to_string(), None)
+            } else if let Some(h) = history.iter().find(|h| h.url == url) {
+                (h.title.clone(), h.favicon.clone())
+            } else {
+                (title_from_url(&url), None)
+            };
+            tabs.push(Tab::new(id, url, title, favicon));
+        };
+
+        if !initial_urls.is_empty() {
+            for raw in initial_urls {
+                let url = normalize_target(&raw, &settings.search_engine);
+                if !url.is_empty() {
+                    push_tab(url, &mut tabs, &mut next_tab_id);
+                }
+            }
+        } else if !private && settings.restore_session {
+            let session = storage.load_session();
+            for raw in session.tabs.into_iter().take(40) {
+                let url = if raw.is_empty() {
+                    String::new()
+                } else if is_restorable_url(&raw) {
+                    clean_url(&raw)
+                } else {
+                    continue;
+                };
+                push_tab(url, &mut tabs, &mut next_tab_id);
+            }
+            if !tabs.is_empty() {
+                active = session.active.min(tabs.len() - 1);
+            }
+        }
+        if tabs.is_empty() {
+            push_tab(String::new(), &mut tabs, &mut next_tab_id);
+            active = 0;
+        }
+
+        let app = Self {
+            tabs,
+            chrome,
+            context,
+            storage,
+            private,
+            settings,
+            bookmarks,
+            history,
+            downloads,
+            stats,
+            active,
+            next_tab_id,
+            closed_tabs: VecDeque::new(),
+            proxy,
+            global_privacy,
+            token,
+            overlay_open: false,
+            find_open: false,
+            last_find: None,
+            chrome_ready: false,
+            window_size,
+            scale_factor,
+            history_rev: 0,
+            dirty_history: false,
+            dirty_session: false,
+            dirty_stats: false,
+            last_stats_save: Instant::now() - Duration::from_secs(10),
+            quitting: false,
+        };
+        Ok(app)
+    }
+
+    /// Crea el WebView de la pestaña activa si aún no existe y ajusta el layout.
+    pub fn start(&mut self, window: &Window) {
+        self.ensure_active_webview(window);
+        self.relayout(window, true);
+    }
+
+    // -----------------------------------------------------------------------
+    // Utilidades de pestañas
+    // -----------------------------------------------------------------------
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_tab_id(&self) -> u64 {
+        self.active_tab().map(|t| t.id).unwrap_or(0)
+    }
+
+    fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn active_webview(&self) -> Option<&WebView> {
+        self.tabs.get(self.active).and_then(|t| t.webview.as_ref())
+    }
+
+    fn find_webview(&self, id: u64) -> Option<&WebView> {
+        self.tab_index(id)
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.webview.as_ref())
+    }
+
+    fn full_chrome(&self) -> bool {
+        self.overlay_open || self.active_tab().map(|t| t.is_newtab()).unwrap_or(true)
+    }
+
+    fn header_px(&self) -> i32 {
+        (HEADER_H * self.scale_factor).round() as i32
+    }
+
+    fn find_px(&self) -> i32 {
+        (FIND_H * self.scale_factor).round() as i32
+    }
+
+    fn sync_shield_flags(&mut self) {
+        let exceptions = self.settings.shield_exceptions.clone();
+        let global_on = self.settings.shield_enabled;
+        for tab in &mut self.tabs {
+            let host = host_of(&tab.url);
+            let off = is_site_exception(&host, &exceptions);
+            tab.privacy.shield_off.store(off, Ordering::Relaxed);
+            if let Some(wv) = &tab.webview {
+                let cosmetic_on = global_on && !off;
+                let _ = wv.evaluate_script(&scripts::cosmetic_js(cosmetic_on));
+            }
+        }
+    }
+
+    /// Ajusta posiciones y visibilidad de los WebViews según el modo actual.
+    pub fn relayout(&mut self, window: &Window, focus_content: bool) {
+        let size = window.inner_size();
+        self.window_size = size;
+        self.scale_factor = window.scale_factor();
+        let w = size.width.max(1) as i32;
+        let h = size.height.max(1) as i32;
+        let full = self.full_chrome();
+        let header = self.header_px();
+        let chrome_h = if full {
+            h
+        } else if self.find_open {
+            (header + self.find_px()).min(h)
+        } else {
+            header.min(h)
+        };
+        let _ = self.chrome.set_bounds(Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(w, chrome_h.max(1)).into(),
+        });
+        let active = self.active;
+        let mut active_visible = false;
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Some(wv) = &tab.webview {
+                let show = !full && i == active && !tab.url.is_empty();
+                if show {
+                    let _ = wv.set_bounds(Rect {
+                        position: PhysicalPosition::new(0, chrome_h).into(),
+                        size: PhysicalSize::new(w, (h - chrome_h).max(1)).into(),
+                    });
+                    let _ = wv.set_visible(true);
+                    active_visible = true;
+                } else {
+                    let _ = wv.set_visible(false);
+                }
+            }
+        }
+        if full {
+            let _ = self.chrome.focus();
+        } else if focus_content && active_visible {
+            if let Some(wv) = self.active_webview() {
+                let _ = wv.focus();
+            }
+        }
+    }
+
+    pub fn on_resize(&mut self, window: &Window) {
+        self.relayout(window, false);
+    }
+
+    pub fn on_system_theme(&mut self, window: &Window) {
+        if self.settings.theme == "system" {
+            let dark = resolve_dark("system", window);
+            let _ = self.chrome.set_theme(wry_theme(dark));
+            let _ = self.chrome.set_background_color(bg_rgba(dark));
+            for tab in &self.tabs {
+                if let Some(wv) = &tab.webview {
+                    let _ = wv.set_theme(wry_theme(dark));
+                }
+            }
+            self.push_state();
+        }
+    }
+
+    fn ensure_active_webview(&mut self, window: &Window) {
+        let idx = self.active;
+        self.ensure_webview(window, idx);
+    }
+
+    fn ensure_webview(&mut self, window: &Window, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[idx].webview.is_some() || self.tabs[idx].url.is_empty() {
+            return;
+        }
+        if let Err(err) = self.create_webview(window, idx) {
+            eprintln!("[vela] no se pudo crear webview: {err}");
+            self.toast(
+                &format!("No se pudo abrir la página: {err}"),
+                "error",
+            );
+            // La pestaña queda como nueva pestaña para no dejar un estado roto.
+            if idx < self.tabs.len() {
+                self.tabs[idx].url.clear();
+                self.tabs[idx].title = "Nueva pestaña".into();
+                self.tabs[idx].loading = false;
+            }
+        }
+    }
+
+    fn create_webview(&mut self, window: &Window, idx: usize) -> Result<(), String> {
+        let tab_id = self.tabs[idx].id;
+        let url = self.tabs[idx].url.clone();
+        let tab_priv = self.tabs[idx].privacy.clone();
+        let global = self.global_privacy.clone();
+        let token = self.token.clone();
+        let proxy = self.proxy.clone();
+        let dark = resolve_dark(&self.settings.theme, window);
+        let init_script = scripts::content_init_script(&token);
+
+        let proxy_nav = proxy.clone();
+        let proxy_nw = proxy.clone();
+        let proxy_title = proxy.clone();
+        let proxy_load = proxy.clone();
+        let proxy_dl = proxy.clone();
+        let proxy_dlc = proxy.clone();
+        let proxy_perm = proxy.clone();
+        let proxy_ipc = proxy.clone();
+        let token_ipc = token.clone();
+
+        let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_url(&url)
+            .with_bounds(Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(1, 1).into(),
+            })
+            .with_visible(false)
+            .with_focused(false)
+            .with_background_color(bg_rgba(dark))
+            .with_theme(wry_theme(dark))
+            .with_browser_accelerator_keys(false)
+            .with_hotkeys_zoom(false)
+            .with_general_autofill_enabled(false)
+            .with_initialization_script(&init_script)
+            .with_navigation_handler(move |nav_url: String| {
+                if nav_url.starts_with("http://")
+                    || nav_url.starts_with("https://")
+                    || nav_url.starts_with("file://")
+                    || nav_url.starts_with("data:")
+                    || nav_url.starts_with("blob:")
+                    || nav_url == "about:blank"
+                {
+                    let _ = proxy_nav.send(AppEvent::NavigateRequested {
+                        tab_id,
+                        url: nav_url,
+                    });
+                    true
+                } else {
+                    let _ = proxy_nav.send(AppEvent::OpenExternal { url: nav_url });
+                    false
+                }
+            })
+            .with_new_window_req_handler(move |new_url, _features| {
+                let _ = proxy_nw.send(AppEvent::NewTab { url: new_url });
+                NewWindowResponse::Deny
+            })
+            .with_document_title_changed_handler(move |title| {
+                let _ = proxy_title.send(AppEvent::TitleChanged {
+                    tab_id,
+                    title,
+                });
+            })
+            .with_on_page_load_handler(move |event, url| {
+                let _ = proxy_load.send(AppEvent::PageLoad {
+                    tab_id,
+                    started: matches!(event, PageLoadEvent::Started),
+                    url,
+                });
+            })
+            .with_download_started_handler(move |dl_url, destination| {
+                let filename = extract_filename(&dl_url);
+                let dir = store::downloads_dir();
+                let _ = fs::create_dir_all(&dir);
+                let path = store::unique_path(&dir, &filename);
+                *destination = path.clone();
+                let actual_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&filename)
+                    .to_string();
+                let _ = proxy_dl.send(AppEvent::DownloadStarted {
+                    id: store::new_id("d"),
+                    url: dl_url,
+                    filename: actual_name,
+                    path: path.to_string_lossy().to_string(),
+                });
+                true
+            })
+            .with_download_completed_handler(move |dl_url, path, success| {
+                let _ = proxy_dlc.send(AppEvent::DownloadFinished {
+                    url: dl_url,
+                    path: path.map(|p| p.to_string_lossy().to_string()),
+                    success,
+                });
+            })
+            .with_permission_handler(move |kind: PermissionKind| {
+                let _ = proxy_perm.send(AppEvent::PermissionDenied {
+                    kind: kind.to_string(),
+                });
+                PermissionResponse::Deny
+            })
+            .with_ipc_handler(move |request| {
+                let body = request.body().clone();
+                if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                    let ok = value.get("source").and_then(Value::as_str) == Some("page")
+                        && value.get("token").and_then(Value::as_str) == Some(token_ipc.as_str());
+                    if ok {
+                        let _ = proxy_ipc.send(AppEvent::ContentIpc(tab_id, body));
+                    }
+                }
+            });
+
+        let webview = builder
+            .build_as_child(window)
+            .map_err(|e| format!("WebView2: {e}"))?;
+
+        if let Err(err) = privacy::apply_tracking_prevention(&webview, self.settings.strict_tracking) {
+            eprintln!("[vela] {err}");
+        }
+        if let Err(err) = privacy::attach_blocker(
+            &webview,
+            tab_id,
+            self.proxy.clone(),
+            global,
+            tab_priv,
+        ) {
+            eprintln!("[vela] {err}");
+        }
+        let _ = webview.set_theme(wry_theme(dark));
+        let zoom = self.tabs[idx].zoom;
+        let _ = webview.zoom(zoom);
+
+        self.tabs[idx].webview = Some(webview);
+        self.sync_shield_flags();
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Comunicación con la interfaz
+    // -----------------------------------------------------------------------
+
+    fn eval_chrome(&self, js: &str) {
+        let _ = self.chrome.evaluate_script(js);
+    }
+
+    fn call_chrome(&self, method: &str, payload: &Value) {
+        if !self.chrome_ready {
+            return;
+        }
+        let json = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
+        self.eval_chrome(&format!(
+            "window.__vela && typeof window.__vela.{method} === 'function' && window.__vela.{method}({json});"
+        ));
+    }
+
+    pub fn toast(&self, message: &str, tone: &str) {
+        self.call_chrome(
+            "onEvent",
+            &json!({ "type": "toast", "message": message, "tone": tone }),
+        );
+    }
+
+    fn command(&self, command: &str, data: Value) {
+        let json = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
+        let cmd = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".into());
+        self.eval_chrome(&format!(
+            "window.__vela && typeof window.__vela.onCommand === 'function' && window.__vela.onCommand({cmd}, {json});"
+        ));
+    }
+
+    fn build_state(&self) -> Value {
+        let active = self.active_tab();
+        let active_id = active.map(|t| t.id).unwrap_or(0);
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "url": t.url,
+                    "title": if t.title.is_empty() { "Nueva pestaña" } else { &t.title },
+                    "favicon": t.favicon,
+                    "loading": t.loading,
+                    "canGoBack": t.can_go_back,
+                    "canGoForward": t.can_go_forward,
+                    "zoom": t.zoom,
+                    "reader": t.reader,
+                    "canReader": t.can_reader,
+                    "blocked": t.privacy.blocked_count(),
+                })
+            })
+            .collect();
+        let host = active.map(|t| host_of(&t.url)).unwrap_or_default();
+        let site_exception = is_site_exception(&host, &self.settings.shield_exceptions);
+        let top = top_sites(&self.history, &self.bookmarks, 8);
+        let downloads: Vec<&DownloadItem> = self.downloads.iter().take(40).collect();
+        let domains: Vec<Value> = active
+            .map(|t| {
+                t.privacy
+                    .top_domains(10)
+                    .into_iter()
+                    .map(|(d, c)| json!({ "domain": d, "count": c }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let full = self.full_chrome();
+        json!({
+            "tabs": tabs,
+            "activeTabId": active_id,
+            "settings": &self.settings,
+            "bookmarks": &self.bookmarks,
+            "downloads": downloads,
+            "topSites": top,
+            "stats": {
+                "blockedTotal": self.stats.total_blocked,
+                "blockedToday": self.stats.today(),
+                "daily": &self.stats.daily,
+            },
+            "shield": {
+                "enabled": self.settings.shield_enabled,
+                "strict": self.settings.strict_tracking,
+                "blocklistSize": privacy::blocklist_len(),
+                "siteHost": host,
+                "siteException": site_exception,
+                "blockedOnPage": active.map(|t| t.privacy.blocked_count()).unwrap_or(0),
+                "domains": domains,
+            },
+            "private": self.private,
+            "version": env!("CARGO_PKG_VERSION"),
+            "full": full,
+            "overlayOpen": self.overlay_open,
+            "findOpen": self.find_open,
+            "canReopen": !self.closed_tabs.is_empty(),
+            "historyCount": self.history.len(),
+            "historyRev": self.history_rev,
+            "searchEngines": ENGINES,
+            "platform": "windows",
+        })
+    }
+
+    pub fn push_state(&self) {
+        if !self.chrome_ready {
+            return;
+        }
+        self.call_chrome("onState", &self.build_state());
+    }
+
+    fn send_init(&self) {
+        let mut payload = self.build_state();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("history".into(), json!(self.history));
+        }
+        self.call_chrome("onInit", &payload);
+    }
+
+    fn send_history(&self) {
+        self.call_chrome("onHistory", &json!(self.history));
+    }
+
+    fn open_chrome_overlay(&mut self, window: &Window, command: &str, data: Value) {
+        self.overlay_open = true;
+        self.find_open = false;
+        self.relayout(window, false);
+        let _ = self.chrome.focus();
+        self.push_state();
+        self.command(command, data);
+    }
+
+    fn open_find(&mut self, window: &Window) {
+        if self.active_tab().map(|t| t.is_newtab()).unwrap_or(true) {
+            self.toast("No hay ninguna página para buscar.", "info");
+            return;
+        }
+        self.overlay_open = false;
+        self.find_open = true;
+        self.relayout(window, false);
+        let _ = self.chrome.focus();
+        self.push_state();
+        self.command("focus_find", json!({}));
+    }
+
+    // -----------------------------------------------------------------------
+    // Navegación y pestañas
+    // -----------------------------------------------------------------------
+
+    fn remember_history(&mut self, tab_idx: usize) {
+        if self.private {
+            return;
+        }
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        if !is_web_url(&tab.url) {
+            return;
+        }
+        let url = tab.url.clone();
+        let title = tab.title.clone();
+        let favicon = tab.favicon.clone();
+        let already = self
+            .history
+            .first()
+            .map(|h| h.url == url)
+            .unwrap_or(false)
+            && self.tabs[tab_idx].last_recorded_url == url;
+        if already {
+            return;
+        }
+        add_history(&mut self.history, &url, &title, favicon);
+        self.tabs[tab_idx].last_recorded_url = url;
+        self.history_rev = self.history_rev.wrapping_add(1);
+        self.dirty_history = true;
+    }
+
+    fn sync_blocked_delta(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let now = self.tabs[idx].privacy.blocked_count();
+        let old = self.tabs[idx].blocked;
+        if now > old {
+            let delta = now - old;
+            self.stats.add_blocked(delta);
+            self.dirty_stats = true;
+        }
+        self.tabs[idx].blocked = now;
+    }
+
+    fn sync_tab_buttons(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if let Some(wv) = &self.tabs[idx].webview {
+            self.tabs[idx].can_go_back = wv.can_go_back().unwrap_or(false);
+            self.tabs[idx].can_go_forward = wv.can_go_forward().unwrap_or(false);
+        }
+    }
+
+    fn navigate_active(&mut self, text: &str, window: &Window) {
+        let url = parse_omnibox(text, &self.settings.search_engine);
+        if url.is_empty() {
+            return;
+        }
+        let idx = self.active;
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.overlay_open = false;
+        self.find_open = false;
+        let is_newtab = self.tabs[idx].is_newtab();
+        self.tabs[idx].url = url.clone();
+        self.tabs[idx].loading = true;
+        self.tabs[idx].reader = false;
+        self.tabs[idx].can_reader = false;
+        self.tabs[idx].last_recorded_url.clear();
+        self.tabs[idx].privacy.reset_page();
+        self.tabs[idx].blocked = 0;
+        if is_newtab {
+            let (title, favicon) = self
+                .history
+                .iter()
+                .find(|h| h.url == url)
+                .map(|h| (h.title.clone(), h.favicon.clone()))
+                .unwrap_or_else(|| (title_from_url(&url), None));
+            self.tabs[idx].title = title;
+            self.tabs[idx].favicon = favicon;
+        }
+        if self.tabs[idx].webview.is_none() {
+            self.ensure_webview(window, idx);
+        } else if let Some(wv) = &self.tabs[idx].webview {
+            if let Err(err) = wv.load_url(&url) {
+                eprintln!("[vela] load_url: {err}");
+                self.toast("No se pudo iniciar la navegación.", "error");
+            }
+        }
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.relayout(window, true);
+        self.push_state();
+    }
+
+    fn open_new_tab(&mut self, raw_url: Option<String>, activate: bool, window: &Window) {
+        let url = match raw_url {
+            Some(raw) if !raw.trim().is_empty() => normalize_target(raw.trim(), &self.settings.search_engine),
+            _ => String::new(),
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let (title, favicon) = if url.is_empty() {
+            ("Nueva pestaña".to_string(), None)
+        } else if let Some(h) = self.history.iter().find(|h| h.url == url) {
+            (h.title.clone(), h.favicon.clone())
+        } else {
+            (title_from_url(&url), None)
+        };
+        let idx = self.tabs.len();
+        self.tabs.push(Tab::new(id, url, title, favicon));
+        if activate {
+            self.active = idx;
+            self.overlay_open = false;
+            self.find_open = false;
+            self.ensure_active_webview(window);
+            self.sync_shield_flags();
+            self.relayout(window, true);
+        }
+        self.dirty_session = true;
+        self.push_state();
+    }
+
+    fn activate_tab(&mut self, id: u64, window: &Window) {
+        let Some(idx) = self.tab_index(id) else {
+            return;
+        };
+        self.active = idx;
+        self.overlay_open = false;
+        self.find_open = false;
+        self.ensure_active_webview(window);
+        self.sync_shield_flags();
+        self.relayout(window, true);
+        self.dirty_session = true;
+        self.push_state();
+    }
+
+    fn close_tab(&mut self, id: Option<u64>, window: &Window) {
+        let idx = match id {
+            Some(id) => match self.tab_index(id) {
+                Some(i) => i,
+                None => return,
+            },
+            None => self.active,
+        };
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let removed = self.tabs.remove(idx);
+        if !self.private && is_web_url(&removed.url) {
+            self.closed_tabs.push_front(removed.url.clone());
+            while self.closed_tabs.len() > 25 {
+                self.closed_tabs.pop_back();
+            }
+        }
+        drop(removed);
+        if self.tabs.is_empty() {
+            self.quitting = true;
+            return;
+        }
+        if idx < self.active {
+            self.active -= 1;
+        } else if idx == self.active {
+            self.active = idx.min(self.tabs.len() - 1);
+            self.ensure_active_webview(window);
+        }
+        self.overlay_open = false;
+        self.find_open = false;
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.relayout(window, true);
+        self.push_state();
+    }
+
+    fn reopen_closed_tab(&mut self, window: &Window) {
+        if let Some(url) = self.closed_tabs.pop_front() {
+            self.open_new_tab(Some(url), true, window);
+        } else {
+            self.toast("No hay pestañas cerradas para recuperar.", "info");
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: i32, window: &Window) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let len = self.tabs.len() as i32;
+        let next = ((self.active as i32 + delta) % len + len) % len;
+        let id = self.tabs[next as usize].id;
+        self.activate_tab(id, window);
+    }
+
+    fn reload_active(&mut self) {
+        let idx = self.active;
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[idx].is_newtab() {
+            return;
+        }
+        self.tabs[idx].loading = true;
+        if let Some(wv) = &self.tabs[idx].webview {
+            let _ = wv.reload();
+        }
+        self.push_state();
+    }
+
+    fn stop_active(&mut self) {
+        let idx = self.active;
+        if let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.as_ref()) {
+            let _ = wv.evaluate_script("try { window.stop(); } catch (e) {}");
+        }
+        if idx < self.tabs.len() {
+            self.tabs[idx].loading = false;
+        }
+        self.push_state();
+    }
+
+    fn go_back(&mut self) {
+        let idx = self.active;
+        if let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.as_ref()) {
+            if self.tabs[idx].can_go_back {
+                let _ = wv.go_back();
+            }
+        }
+    }
+
+    fn go_forward(&mut self) {
+        let idx = self.active;
+        if let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.as_ref()) {
+            if self.tabs[idx].can_go_forward {
+                let _ = wv.go_forward();
+            }
+        }
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if tab.url.is_empty() {
+            self.toast("Abre una página para guardarla en favoritos.", "info");
+            return;
+        }
+        let url = tab.url.clone();
+        let title = if tab.title.trim().is_empty() {
+            title_from_url(&url)
+        } else {
+            tab.title.clone()
+        };
+        if let Some(pos) = self.bookmarks.iter().position(|b| b.url == url) {
+            self.bookmarks.remove(pos);
+            self.storage.save_bookmarks(&self.bookmarks);
+            self.toast("Favorito eliminado.", "info");
+        } else {
+            self.bookmarks.push(Bookmark {
+                id: store::new_id("b"),
+                title,
+                url,
+                added_at: store::now_secs(),
+            });
+            self.storage.save_bookmarks(&self.bookmarks);
+            self.toast("Guardado en favoritos.", "success");
+        }
+        self.push_state();
+    }
+
+    fn adjust_zoom(&mut self, mode: &str) {
+        let idx = self.active;
+        if idx >= self.tabs.len() || self.tabs[idx].is_newtab() {
+            return;
+        }
+        let z = match mode {
+            "in" => (self.tabs[idx].zoom + 0.1).min(2.0),
+            "out" => (self.tabs[idx].zoom - 0.1).max(0.5),
+            _ => 1.0,
+        };
+        let z = (z * 10.0).round() / 10.0;
+        self.tabs[idx].zoom = z;
+        if let Some(wv) = &self.tabs[idx].webview {
+            let _ = wv.zoom(z);
+        }
+        self.toast(&format!("Zoom {} %", (z * 100.0).round() as i32), "info");
+        self.push_state();
+    }
+
+    fn toggle_reader(&mut self, window: &Window) {
+        let idx = self.active;
+        if idx >= self.tabs.len() || self.tabs[idx].is_newtab() {
+            return;
+        }
+        self.overlay_open = false;
+        self.find_open = false;
+        self.relayout(window, true);
+        let script = scripts::reader_script(&self.token);
+        if let Some(wv) = &self.tabs[idx].webview {
+            if let Err(err) = wv.evaluate_script(&script) {
+                eprintln!("[vela] reader: {err}");
+                self.toast("No se pudo activar el modo lectura.", "error");
+            }
+        }
+        self.push_state();
+    }
+
+    fn apply_reader_state(&mut self, tab_idx: usize, open: bool) {
+        if tab_idx < self.tabs.len() {
+            self.tabs[tab_idx].reader = open;
+            self.push_state();
+        }
+    }
+
+    fn toggle_site_shield(&mut self, host_arg: Option<String>) {
+        let host = host_arg
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| {
+                self.active_tab()
+                    .map(|t| host_of(&t.url))
+                    .unwrap_or_default()
+            });
+        if host.is_empty() {
+            return;
+        }
+        if is_site_exception(&host, &self.settings.shield_exceptions) {
+            self.settings
+                .shield_exceptions
+                .retain(|e| !(host == *e || host.ends_with(&format!(".{e}"))));
+            self.storage.save_settings(&self.settings);
+            self.sync_shield_flags();
+            self.toast(&format!("Escudo reactivado en {host}."), "success");
+        } else {
+            self.settings.shield_exceptions.push(host.clone());
+            self.storage.save_settings(&self.settings);
+            self.sync_shield_flags();
+            self.toast(&format!("Escudo desactivado en {host}."), "warn");
+        }
+        self.push_state();
+    }
+
+    fn clear_browsing_data(&mut self) {
+        match privacy::clear_browsing_data(&self.chrome) {
+            Ok(_) => {
+                self.toast("Cookies, caché y almacenamiento borrados.", "success");
+            }
+            Err(err) => {
+                eprintln!("[vela] clear data: {err}");
+                self.toast("No se pudieron borrar todos los datos.", "error");
+            }
+        }
+    }
+
+    fn open_private_window(&self) {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                if let Err(err) = std::process::Command::new(exe).arg("--private").spawn() {
+                    self.toast(&format!("No se pudo abrir la ventana privada: {err}"), "error");
+                }
+            }
+            Err(err) => self.toast(&format!("No se pudo abrir la ventana privada: {err}"), "error"),
+        }
+    }
+
+    fn open_external(&self, url: &str) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        // Solo se delegan esquemas externos conocidos; nunca javascript: ni data:.
+        let lower = trimmed.to_ascii_lowercase();
+        let allowed = lower.starts_with("mailto:")
+            || lower.starts_with("tel:")
+            || lower.starts_with("magnet:")
+            || lower.starts_with("ms-windows-store:")
+            || lower.starts_with("ms-settings:")
+            || lower.starts_with("steam:")
+            || lower.starts_with("zoommtg:")
+            || lower.starts_with("slack:")
+            || lower.starts_with("discord:")
+            || lower.starts_with("vscode:")
+            || lower.starts_with("spotify:")
+            || lower.starts_with("tg:")
+            || lower.starts_with("whatsapp:")
+            || (lower.starts_with("http://") || lower.starts_with("https://"));
+        if !allowed {
+            self.toast("Esquema externo no permitido.", "warn");
+            return;
+        }
+        if let Err(err) = open::that_detached(trimmed) {
+            self.toast(&format!("No se pudo abrir el enlace externo: {err}"), "error");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Ajustes
+    // -----------------------------------------------------------------------
+
+    fn update_settings(&mut self, patch: &Value, window: &Window) {
+        let mut changed_theme = false;
+        if let Some(obj) = patch.as_object() {
+            if let Some(v) = obj.get("theme").and_then(Value::as_str) {
+                if matches!(v, "dark" | "light" | "system") && self.settings.theme != v {
+                    self.settings.theme = v.to_string();
+                    changed_theme = true;
+                }
+            }
+            if let Some(v) = obj.get("accent").and_then(Value::as_str) {
+                if matches!(v, "amber" | "mint" | "sky" | "rose" | "violet") {
+                    self.settings.accent = v.to_string();
+                }
+            }
+            if let Some(v) = obj.get("search_engine").and_then(Value::as_str) {
+                if ENGINES.iter().any(|e| e.id == v) {
+                    self.settings.search_engine = v.to_string();
+                }
+            }
+            for key in [
+                "shield_enabled",
+                "strict_tracking",
+                "restore_session",
+                "strip_tracking",
+            ] {
+                if let Some(v) = obj.get(key).and_then(Value::as_bool) {
+                    match key {
+                        "shield_enabled" => self.settings.shield_enabled = v,
+                        "strict_tracking" => self.settings.strict_tracking = v,
+                        "restore_session" => self.settings.restore_session = v,
+                        "strip_tracking" => self.settings.strip_tracking = v,
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        self.storage.save_settings(&self.settings);
+        self.global_privacy
+            .enabled
+            .store(self.settings.shield_enabled, Ordering::Relaxed);
+
+        if changed_theme {
+            let dark = resolve_dark(&self.settings.theme, window);
+            window.set_theme(tao_theme(&self.settings.theme));
+            let _ = self.chrome.set_theme(wry_theme(dark));
+            let _ = self.chrome.set_background_color(bg_rgba(dark));
+            for tab in &self.tabs {
+                if let Some(wv) = &tab.webview {
+                    let _ = wv.set_theme(wry_theme(dark));
+                    let _ = wv.set_background_color(bg_rgba(dark));
+                }
+            }
+        }
+        if let Err(err) = privacy::apply_tracking_prevention(&self.chrome, self.settings.strict_tracking) {
+            eprintln!("[vela] {err}");
+        }
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.push_state();
+    }
+
+    fn set_find_open(&mut self, window: &Window, open: bool) {
+        self.find_open = open;
+        if open {
+            self.overlay_open = false;
+        }
+        self.relayout(window, open);
+        self.push_state();
+        if open {
+            let _ = self.chrome.focus();
+            self.command("focus_find", json!({}));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Eventos
+    // -----------------------------------------------------------------------
+
+    pub fn handle_event(&mut self, event: AppEvent, window: &Window) {
+        match event {
+            AppEvent::ChromeIpc(raw) => self.handle_chrome_ipc(&raw, window),
+            AppEvent::ContentIpc(tab_id, raw) => self.handle_content_ipc(tab_id, &raw, window),
+            AppEvent::PageLoad {
+                tab_id,
+                started,
+                url,
+            } => self.handle_page_load(tab_id, started, &url, window),
+            AppEvent::TitleChanged { tab_id, title } => {
+                self.handle_title(tab_id, &title);
+            }
+            AppEvent::NavigateRequested { tab_id, url } => {
+                self.handle_navigate_requested(tab_id, &url);
+            }
+            AppEvent::NewTab { url } => {
+                let lower = url.to_ascii_lowercase();
+                if lower == "about:blank" || lower.is_empty() {
+                    self.open_new_tab(None, true, window);
+                } else if lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("file://")
+                {
+                    self.open_new_tab(Some(url), true, window);
+                } else {
+                    self.open_external(&url);
+                }
+            }
+            AppEvent::DownloadStarted {
+                id,
+                url,
+                filename,
+                path,
+            } => {
+                self.downloads.insert(
+                    0,
+                    DownloadItem {
+                        id,
+                        url,
+                        filename: filename.clone(),
+                        path,
+                        state: "downloading".into(),
+                        started_at: store::now_secs(),
+                        finished_at: None,
+                    },
+                );
+                while self.downloads.len() > 60 {
+                    self.downloads.pop();
+                }
+                self.storage.save_downloads(&self.downloads);
+                self.toast(&format!("Descargando {filename}…"), "info");
+                self.push_state();
+            }
+            AppEvent::DownloadFinished {
+                url,
+                path,
+                success,
+            } => {
+                let mut name = String::new();
+                if let Some(item) = self
+                    .downloads
+                    .iter_mut()
+                    .find(|d| d.url == url && d.state == "downloading")
+                {
+                    item.state = if success { "done".into() } else { "failed".into() };
+                    item.finished_at = Some(store::now_secs());
+                    if let Some(p) = &path {
+                        item.path = p.clone();
+                        if let Some(fname) = PathBuf::from(p).file_name().and_then(|s| s.to_str()) {
+                            item.filename = fname.to_string();
+                        }
+                    }
+                    name = item.filename.clone();
+                }
+                self.storage.save_downloads(&self.downloads);
+                if success {
+                    self.toast(&format!("Descarga completada: {name}"), "success");
+                } else {
+                    self.toast("La descarga no se pudo completar.", "error");
+                }
+                self.push_state();
+            }
+            AppEvent::Blocked { tab_id } => {
+                if let Some(idx) = self.tab_index(tab_id) {
+                    self.sync_blocked_delta(idx);
+                    self.push_state();
+                }
+            }
+            AppEvent::PermissionDenied { kind } => {
+                self.toast(
+                    &format!("Permiso denegado por privacidad: {kind}."),
+                    "warn",
+                );
+            }
+            AppEvent::OpenExternal { url } => {
+                self.open_external(&url);
+            }
+        }
+    }
+
+    fn handle_page_load(&mut self, tab_id: u64, started: bool, url: &str, window: &Window) {
+        let Some(idx) = self.tab_index(tab_id) else {
+            return;
+        };
+        if started {
+            let clean = clean_url(url);
+            let previous_url = self.tabs[idx].url.clone();
+            let changed = clean != previous_url;
+            if !clean.is_empty() && clean != "about:blank" {
+                self.tabs[idx].url = clean.clone();
+            }
+            if self.tabs[idx].title.is_empty() || self.tabs[idx].title == "Nueva pestaña" {
+                self.tabs[idx].title = title_from_url(&self.tabs[idx].url);
+            }
+            self.tabs[idx].loading = true;
+            self.tabs[idx].reader = false;
+            self.tabs[idx].can_reader = false;
+            if changed || self.tabs[idx].blocked > 0 || self.tabs[idx].privacy.blocked_count() > 0 {
+                self.tabs[idx].privacy.reset_page();
+                self.tabs[idx].blocked = 0;
+            }
+            self.sync_shield_flags();
+            self.dirty_session = true;
+            self.push_state();
+            let _ = window;
+        } else {
+            let clean = clean_url(url);
+            if !clean.is_empty() && clean != "about:blank" {
+                self.tabs[idx].url = clean;
+            }
+            self.tabs[idx].loading = false;
+            self.tabs[idx].reader = false;
+            self.sync_tab_buttons(idx);
+            self.sync_shield_flags();
+            self.sync_blocked_delta(idx);
+            if self.tabs[idx].favicon.is_none() {
+                self.tabs[idx].favicon = default_favicon(&self.tabs[idx].url);
+            }
+            if self.tabs[idx].title.is_empty() || self.tabs[idx].title == "Nueva pestaña" {
+                self.tabs[idx].title = title_from_url(&self.tabs[idx].url);
+            }
+            self.remember_history(idx);
+            if self.overlay_open {
+                self.send_history();
+            }
+            self.dirty_session = true;
+            self.push_state();
+        }
+    }
+
+    fn handle_title(&mut self, tab_id: u64, title: &str) {
+        let Some(idx) = self.tab_index(tab_id) else {
+            return;
+        };
+        let clean_title = title.trim();
+        let new_title = if clean_title.is_empty() {
+            title_from_url(&self.tabs[idx].url)
+        } else {
+            clean_title.to_string()
+        };
+        if self.tabs[idx].title == new_title {
+            return;
+        }
+        self.tabs[idx].title = new_title.clone();
+        if !self.private && is_web_url(&self.tabs[idx].url) {
+            let url = self.tabs[idx].url.clone();
+            if update_history_title(&mut self.history, &url, &new_title) {
+                self.history_rev = self.history_rev.wrapping_add(1);
+                self.dirty_history = true;
+                if self.overlay_open {
+                    self.send_history();
+                }
+            }
+        }
+        self.push_state();
+    }
+
+    fn handle_navigate_requested(&mut self, tab_id: u64, url: &str) {
+        let Some(idx) = self.tab_index(tab_id) else {
+            return;
+        };
+        let clean = clean_url(url);
+        if clean.is_empty() || clean == "about:blank" {
+            return;
+        }
+        if self.tabs[idx].url == clean && self.tabs[idx].loading {
+            return;
+        }
+        self.tabs[idx].url = clean;
+        self.tabs[idx].loading = true;
+        self.tabs[idx].reader = false;
+        if self.tabs[idx].title.is_empty() || self.tabs[idx].title == "Nueva pestaña" {
+            self.tabs[idx].title = title_from_url(&self.tabs[idx].url);
+        }
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.push_state();
+    }
+
+    fn handle_content_ipc(&mut self, tab_id: u64, raw: &str, window: &Window) {
+        let Some(idx) = self.tab_index(tab_id) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let typ = value.get("type").and_then(Value::as_str).unwrap_or("");
+        match typ {
+            "shortcut" => {
+                let action = value.get("action").and_then(Value::as_str).unwrap_or("");
+                if !action.is_empty() {
+                    self.dispatch_shortcut(action, window);
+                }
+            }
+            "open_tab" => {
+                let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+                let background = value.get("background").and_then(Value::as_bool).unwrap_or(false);
+                if !url.is_empty() {
+                    self.open_new_tab(Some(url.to_string()), !background, window);
+                }
+            }
+            "meta" => {
+                let mut changed = false;
+                if let Some(fav) = value.get("favicon").and_then(Value::as_str) {
+                    if !fav.is_empty()
+                        && (fav.starts_with("http://")
+                            || fav.starts_with("https://")
+                            || fav.starts_with("data:image/"))
+                        && self.tabs[idx].favicon.as_deref() != Some(fav)
+                    {
+                        self.tabs[idx].favicon = Some(fav.to_string());
+                        changed = true;
+                        let url = self.tabs[idx].url.clone();
+                        if !self.private && is_web_url(&url) {
+                            if update_history_favicon(&mut self.history, &url, fav) {
+                                self.dirty_history = true;
+                                self.history_rev = self.history_rev.wrapping_add(1);
+                            }
+                        }
+                    }
+                }
+                if let Some(can) = value.get("canReader").and_then(Value::as_bool) {
+                    if self.tabs[idx].can_reader != can {
+                        self.tabs[idx].can_reader = can;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.push_state();
+                }
+            }
+            "navigate" => {
+                let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+                let title = value.get("title").and_then(Value::as_str).unwrap_or("");
+                let clean = clean_url(url);
+                if clean.is_empty() || !(clean.starts_with("http://") || clean.starts_with("https://") || clean.starts_with("file://")) {
+                    return;
+                }
+                let before = self.tabs[idx].url.clone();
+                if before != clean {
+                    self.tabs[idx].url = clean.clone();
+                    self.sync_tab_buttons(idx);
+                    self.sync_shield_flags();
+                    if !self.private && is_web_url(&clean) {
+                        let prev_no_hash = strip_fragment(&self.tabs[idx].last_recorded_url);
+                        let new_no_hash = strip_fragment(&clean);
+                        if prev_no_hash != new_no_hash {
+                            if !title.trim().is_empty() {
+                                self.tabs[idx].title = title.trim().to_string();
+                            }
+                            self.remember_history(idx);
+                            if self.overlay_open {
+                                self.send_history();
+                            }
+                        } else if !title.trim().is_empty() {
+                            self.tabs[idx].title = title.trim().to_string();
+                        }
+                    }
+                    self.dirty_session = true;
+                    self.push_state();
+                } else if !title.trim().is_empty() && self.tabs[idx].title != title.trim() {
+                    self.tabs[idx].title = title.trim().to_string();
+                    if !self.private && is_web_url(&clean) {
+                        if update_history_title(&mut self.history, &clean, title) {
+                            self.history_rev = self.history_rev.wrapping_add(1);
+                            self.dirty_history = true;
+                            if self.overlay_open {
+                                self.send_history();
+                            }
+                        }
+                    }
+                    self.push_state();
+                }
+            }
+            "reader_state" => {
+                let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
+                self.apply_reader_state(idx, open);
+            }
+            "toast" => {
+                let message = value.get("message").and_then(Value::as_str).unwrap_or("");
+                let tone = value.get("tone").and_then(Value::as_str).unwrap_or("info");
+                if !message.is_empty() {
+                    self.toast(message, tone);
+                }
+            }
+            "find_result" => {
+                let payload = json!({
+                    "count": value.get("count").and_then(Value::as_u64).unwrap_or(0),
+                    "index": value.get("index").and_then(Value::as_u64).unwrap_or(0),
+                    "approximate": value.get("approximate").and_then(Value::as_bool).unwrap_or(false),
+                });
+                let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+                self.eval_chrome(&format!(
+                    "window.__vela && window.__vela.onFindResult && window.__vela.onFindResult({data});"
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_shortcut(&mut self, action: &str, window: &Window) {
+        match action {
+            "new_tab" => self.open_new_tab(None, true, window),
+            "close_tab" => {
+                let id = self.active_tab_id();
+                self.close_tab(Some(id), window);
+            }
+            "reopen_tab" => self.reopen_closed_tab(window),
+            "next_tab" => self.cycle_tab(1, window),
+            "prev_tab" => self.cycle_tab(-1, window),
+            "back" => self.go_back(),
+            "forward" => self.go_forward(),
+            "reload" => self.reload_active(),
+            "stop" => self.stop_active(),
+            "toggle_bookmark" => self.toggle_bookmark(),
+            "focus_url" => self.open_chrome_overlay(window, "focus_url", json!({})),
+            "commands" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "commands" })),
+            "history" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "history" })),
+            "bookmarks" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "bookmarks" })),
+            "downloads" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "downloads" })),
+            "settings" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "settings" })),
+            "clear_data" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "settings", "section": "privacy" })),
+            "shield" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shield" })),
+            "shortcuts" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shortcuts" })),
+            "find" => self.open_find(window),
+            "find_next" => {
+                if self.find_open {
+                    if let Some((query, backwards)) = self.last_find.clone() {
+                        if let Some(wv) = self.active_webview() {
+                            let _ = wv.evaluate_script(&scripts::find_js(&query, backwards));
+                        }
+                    } else {
+                        self.command("focus_find", json!({}));
+                    }
+                } else {
+                    self.open_find(window);
+                }
+            }
+            "zoom_in" => self.adjust_zoom("in"),
+            "zoom_out" => self.adjust_zoom("out"),
+            "zoom_reset" => self.adjust_zoom("reset"),
+            "print" => {
+                if let Some(wv) = self.active_webview() {
+                    let _ = wv.print();
+                }
+            }
+            "private_window" => self.open_private_window(),
+            "toggle_reader" => self.toggle_reader(window),
+            _ if action.starts_with("tab_") => {
+                if let Ok(n) = action[4..].parse::<usize>() {
+                    if n >= 1 && n <= self.tabs.len() {
+                        let id = self.tabs[n - 1].id;
+                        self.activate_tab(id, window);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_chrome_ipc(&mut self, raw: &str, window: &Window) {
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let cmd = value.get("cmd").and_then(Value::as_str).unwrap_or("");
+        match cmd {
+            "ready" => {
+                self.chrome_ready = true;
+                self.relayout(window, true);
+                self.send_init();
+            }
+            "navigate" => {
+                let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+                self.navigate_active(text, window);
+            }
+            "new_tab" => {
+                let url = value.get("url").and_then(Value::as_str).map(|s| s.to_string());
+                let activate = value.get("activate").and_then(Value::as_bool).unwrap_or(true);
+                self.open_new_tab(url, activate, window);
+            }
+            "activate_tab" => {
+                if let Some(id) = value.get("id").and_then(Value::as_u64) {
+                    self.activate_tab(id, window);
+                }
+            }
+            "close_tab" => {
+                let id = value.get("id").and_then(Value::as_u64);
+                self.close_tab(id, window);
+            }
+            "reorder_tabs" => {
+                if let Some(arr) = value.get("ids").and_then(Value::as_array) {
+                    let active_id = self.active_tab_id();
+                    let mut ordered: Vec<Tab> = Vec::with_capacity(self.tabs.len());
+                    let mut rest = std::mem::take(&mut self.tabs);
+                    for id in arr.iter().filter_map(Value::as_u64) {
+                        if let Some(pos) = rest.iter().position(|t| t.id == id) {
+                            ordered.push(rest.remove(pos));
+                        }
+                    }
+                    ordered.extend(rest);
+                    self.tabs = ordered;
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == active_id) {
+                        self.active = pos;
+                    }
+                    self.dirty_session = true;
+                    self.push_state();
+                }
+            }
+            "back" => self.go_back(),
+            "forward" => self.go_forward(),
+            "reload" => self.reload_active(),
+            "stop" => self.stop_active(),
+            "toggle_bookmark" => self.toggle_bookmark(),
+            "overlay" => {
+                let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
+                self.overlay_open = open;
+                if open {
+                    self.find_open = false;
+                    self.relayout(window, false);
+                    let _ = self.chrome.focus();
+                } else {
+                    self.relayout(window, true);
+                }
+                self.push_state();
+            }
+            "focus_content" => {
+                self.overlay_open = false;
+                self.relayout(window, true);
+                self.push_state();
+            }
+            "find_close" => {
+                self.set_find_open(window, false);
+                self.last_find = None;
+                if let Some(wv) = self.active_webview() {
+                    let _ = wv.evaluate_script(&scripts::find_js("", false));
+                }
+            }
+            "find" => {
+                let query = value.get("query").and_then(Value::as_str).unwrap_or("");
+                let backwards = value.get("backwards").and_then(Value::as_bool).unwrap_or(false);
+                if !query.is_empty() {
+                    self.last_find = Some((query.to_string(), backwards));
+                    if let Some(wv) = self.active_webview() {
+                        let _ = wv.evaluate_script(&scripts::find_js(query, backwards));
+                    }
+                } else {
+                    self.last_find = None;
+                    if let Some(wv) = self.active_webview() {
+                        let _ = wv.evaluate_script(&scripts::find_js("", false));
+                    }
+                }
+            }
+            "get_history" => self.send_history(),
+            "clear_history" => {
+                self.history.clear();
+                self.history_rev = self.history_rev.wrapping_add(1);
+                self.storage.save_history(&self.history);
+                self.dirty_history = false;
+                self.send_history();
+                self.push_state();
+                self.toast("Historial borrado.", "success");
+            }
+            "delete_history" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    let before = self.history.len();
+                    self.history.retain(|h| h.id != id);
+                    if self.history.len() != before {
+                        self.history_rev = self.history_rev.wrapping_add(1);
+                        self.dirty_history = true;
+                        self.send_history();
+                        self.push_state();
+                    }
+                }
+            }
+            "add_bookmark" => {
+                let url = value.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                let title = value
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if is_web_url(&url) && !self.bookmarks.iter().any(|b| b.url == url) {
+                    self.bookmarks.push(Bookmark {
+                        id: store::new_id("b"),
+                        title: if title.trim().is_empty() {
+                            title_from_url(&url)
+                        } else {
+                            title
+                        },
+                        url,
+                        added_at: store::now_secs(),
+                    });
+                    self.storage.save_bookmarks(&self.bookmarks);
+                    self.push_state();
+                }
+            }
+            "remove_bookmark" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    let before = self.bookmarks.len();
+                    self.bookmarks.retain(|b| b.id != id);
+                    if self.bookmarks.len() != before {
+                        self.storage.save_bookmarks(&self.bookmarks);
+                        self.push_state();
+                    }
+                }
+            }
+            "update_bookmark" => {
+                let id = value.get("id").and_then(Value::as_str).unwrap_or("");
+                let title = value.get("title").and_then(Value::as_str).unwrap_or("").trim();
+                if let Some(b) = self.bookmarks.iter_mut().find(|b| b.id == id) {
+                    if !title.is_empty() {
+                        b.title = title.to_string();
+                        self.storage.save_bookmarks(&self.bookmarks);
+                        self.push_state();
+                    }
+                }
+            }
+            "clear_downloads" => {
+                self.downloads.retain(|d| d.state == "downloading");
+                self.storage.save_downloads(&self.downloads);
+                self.push_state();
+            }
+            "open_downloads_folder" => {
+                let dir = store::downloads_dir();
+                let _ = fs::create_dir_all(&dir);
+                let _ = open::that_detached(dir);
+            }
+            "open_download" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    if let Some(item) = self.downloads.iter().find(|d| d.id == id) {
+                        let p = PathBuf::from(&item.path);
+                        if p.exists() {
+                            let _ = open::that_detached(p);
+                        } else {
+                            self.toast("El archivo ya no existe en disco.", "warn");
+                        }
+                    }
+                }
+            }
+            "update_settings" => {
+                if let Some(patch) = value.get("patch") {
+                    self.update_settings(patch, window);
+                }
+            }
+            "open_private" => self.open_private_window(),
+            "clear_browsing_data" => self.clear_browsing_data(),
+            "toggle_site_shield" => {
+                let host = value.get("host").and_then(Value::as_str).map(|s| s.to_string());
+                self.toggle_site_shield(host);
+            }
+            "toggle_reader" => self.toggle_reader(window),
+            "zoom_in" => self.adjust_zoom("in"),
+            "zoom_out" => self.adjust_zoom("out"),
+            "zoom_reset" => self.adjust_zoom("reset"),
+            "open_external" => {
+                if let Some(url) = value.get("url").and_then(Value::as_str) {
+                    self.open_external(url);
+                }
+            }
+            "shortcut" => {
+                if let Some(action) = value.get("action").and_then(Value::as_str) {
+                    self.dispatch_shortcut(action, window);
+                }
+            }
+            "quit" => {
+                self.quitting = true;
+            }
+            _ => {}
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Persistencia
+    // -----------------------------------------------------------------------
+
+    fn save_session_now(&mut self) {
+        if !self.storage.persistent {
+            return;
+        }
+        let session = if self.settings.restore_session {
+            Session {
+                tabs: self.tabs.iter().map(|t| t.url.clone()).collect(),
+                active: self.active,
+            }
+        } else {
+            Session::default()
+        };
+        self.storage.save_session(&session);
+    }
+
+    pub fn flush_dirty(&mut self) {
+        if self.dirty_history {
+            self.storage.save_history(&self.history);
+            self.dirty_history = false;
+        }
+        if self.dirty_session {
+            self.save_session_now();
+            self.dirty_session = false;
+        }
+        if self.dirty_stats && self.last_stats_save.elapsed() > Duration::from_secs(2) {
+            self.storage.save_stats(&self.stats);
+            self.dirty_stats = false;
+            self.last_stats_save = Instant::now();
+        }
+    }
+
+    pub fn prepare_exit(&mut self) {
+        self.flush_all();
+        if self.private {
+            schedule_private_cleanup(&self.storage.root);
+        }
+    }
+
+    pub fn flush_all(&mut self) {
+        self.storage.save_settings(&self.settings);
+        self.storage.save_bookmarks(&self.bookmarks);
+        self.storage.save_history(&self.history);
+        self.storage.save_downloads(&self.downloads);
+        self.storage.save_stats(&self.stats);
+        self.save_session_now();
+        self.dirty_history = false;
+        self.dirty_session = false;
+        self.dirty_stats = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Funciones auxiliares
+// ---------------------------------------------------------------------------
+
+fn normalize_target(raw: &str, engine_id: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower == "about:blank" {
+        return String::new();
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
+        return clean_url(text);
+    }
+    if lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("vbscript:") {
+        return String::new();
+    }
+    parse_omnibox(text, engine_id)
+}
+
+fn default_favicon(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    Some(format!(
+        "{}://{}/favicon.ico",
+        parsed.scheme(),
+        host
+    ))
+}
+
+/// Programa la limpieza del perfil temporal privado para después de que el
+/// proceso de WebView2 termine. El proceso principal sale con `process::exit`,
+/// así que no podemos confiar en `Drop` para borrar el directorio.
+fn schedule_private_cleanup(root: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let path = root.to_string_lossy().replace('"', "");
+    let script = format!(
+        "timeout /t 2 /nobreak >nul & rmdir /s /q \"{path}\""
+    );
+    let _ = Command::new("cmd.exe")
+        .args(["/C", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn strip_fragment(url: &str) -> String {
+    match url.find('#') {
+        Some(i) => url[..i].to_string(),
+        None => url.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+fn _unused_engine_helper() -> &'static str {
+    engine_by_id("ddg").name
+}
