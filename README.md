@@ -13,7 +13,7 @@
 
 Vela nace de una idea sencilla: un navegador debería estar de tu lado y apartarse del camino. Sin anuncios, sin rastreadores, sin cuentas, sin telemetría y sin funciones que te distraigan. Solo tú y la web, con una interfaz cuidada que se adapta a ti.
 
-- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~4,8 MB (ZIP ~2,2 MB); no empaqueta Chromium ni Electron.
+- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~4,9 MB (ZIP ~2,2 MB, MSI ~2,0 MB); no empaqueta Chromium ni Electron.
 - **Cero anuncios y rastreadores** gracias a un escudo local con **91 972 dominios** embebidos, prevención de rastreo estricta de WebView2, cabeceras `DNT`/`Sec-GPC` y limpieza de parámetros de seguimiento.
 - **Cero rastreo propio**: sin analítica, sin cuentas, sin servidores de Vela, sin fuentes remotas, sin servicio remoto de favicons.
 - **Pestañas de verdad**: cada pestaña tiene su propio WebView, conserva su página y su historial, se puede arrastrar para reordenar y recuperar si la cierras.
@@ -123,7 +123,10 @@ Vela.exe --help                   # ayuda y atajos
 - **Detección de URLs** sin esquema (`github.com`, `localhost:3000`, `127.0.0.1:8080`, IPv6) y búsqueda con el motor elegido cuando escribes una frase.
 - **Bangs**: `!g`, `!ddg`, `!b` (Brave), `!sp` (Startpage), `!w` (Wikipedia), `!gh` (GitHub), `!yt` (YouTube), `!bing`. Ejemplo: `!gh wry` busca «wry» en GitHub.
 - **Pestañas reales**: cada una conserva su WebView, su historial de navegación y su reproducción. Las pestañas restauradas en segundo plano se crean solo cuando las abres (carga perezosa).
-- **Reordenar pestañas** arrastrándolas, cerrar con clic central, `Ctrl+W` o la `×`, cambiar con `Ctrl+Tab` / `Ctrl+Shift+Tab` o `Ctrl+1…9`.
+- **Reordenar pestañas** arrastrándolas, cerrar con clic central, `Ctrl+W` o la `×`, cambiar con `Ctrl+Tab` / `Ctrl+Shift+Tab` (con **selector visual de pestañas** al estilo Edge) o `Ctrl+1…9`. Opcionalmente, **Alt+Tab** también cambia de pestaña dentro de Vela (Ajustes → Pestañas y navegación, experimental).
+- **Barra de favoritos** bajo la barra de direcciones: tus favoritos a un clic, con `Ctrl+clic` o clic central para abrirlos en pestaña nueva. Se puede ocultar en Ajustes → Apariencia.
+- **Pantalla completa real**: cuando un vídeo o una página piden pantalla completa (`requestFullscreen`), Vela oculta su interfaz, pone la ventana en pantalla completa de Windows (cubre la barra de tareas) y la página ocupa todo el monitor; `Esc` sale. `F11` activa la pantalla completa de Vela.
+- **Paneles que no tapan la página**: Ajustes, Escudo, Historial, Favoritos, Descargas, Perfiles, Importar y Atajos se abren como una **tarjeta flotante** centrada sobre la página, que sigue visible alrededor (y sigue cargando). En la nueva pestaña se muestran a pantalla completa como antes.
 - **Recuperar pestaña cerrada** con `Ctrl+Shift+T` (las últimas 25).
 - **Enlaces en pestaña nueva**: `Ctrl+clic` o clic central abre en segundo plano; `Shift+clic` y `target="_blank"` abren en primer plano.
 - **Restaurar sesión** al volver a abrir Vela (desactivable en Ajustes).
@@ -158,7 +161,7 @@ Vela.exe --help                   # ayuda y atajos
 - **Perfiles aislados**: crea perfiles con nombre, emoji y color (Trabajo, Estudios, Personal…). Cada uno tiene su propia carpeta, su perfil de WebView2 y, por tanto, su historial, favoritos, cookies, ajustes, descargas y sesión. Cambiar de perfil abre una ventana nueva con ese perfil; se puede editar, eliminar (nunca el activo) y elegir con `Vela.exe --profile <id>`. Los datos de la versión 0.1 se migran automáticamente al perfil **Principal**.
 - **Importación desde otros navegadores**: detecta Chrome, Edge, Brave, Chromium, Vivaldi, Opera y Firefox instalados en el equipo y sus perfiles; importa **favoritos e historial** (lectura local en copias temporales, sin tocar el navegador de origen) y omite duplicados. También importa favoritos desde un archivo HTML exportado por cualquier navegador. No importa contraseñas, cookies ni extensiones.
 - **Actualizador integrado**: consulta las releases de GitHub, compara versiones, muestra las notas, descarga el ZIP portable (o `vela.dll` si usas el lanzador local), reemplaza el ejecutable y reinicia Vela conservando perfiles y datos. Se puede desactivar la comprobación automática en Ajustes.
-- **Más ajustes**: estilo de nueva pestaña (editorial/minimalista), animaciones, accesos directos y contadores en nueva pestaña, sugerencias locales por tipo (pestañas, favoritos, historial, sitios), DNT/Sec-GPC, modo **Solo HTTPS** (experimental), carpeta de descargas personalizada, restablecer ajustes y búsqueda de actualizaciones.
+- **Más ajustes**: estilo de nueva pestaña (editorial/minimalista), **fondos animados** de nueva pestaña (**Aurora, Olas, Partículas, Estrellas, Rejilla** hechos con CSS/canvas sin red, o tu **imagen propia** local copiada al perfil, con control de animación y velo de lectura), barra de favoritos, animaciones de interfaz, accesos directos y contadores en nueva pestaña, sugerencias locales por tipo (pestañas, favoritos, historial, sitios), **Alt+Tab entre pestañas** (experimental), abrir pestañas nuevas junto a la actual, DNT/Sec-GPC, modo **Solo HTTPS** (experimental), carpeta de descargas personalizada, restablecer ajustes y búsqueda de actualizaciones.
 - **Temas**: oscuro cálido («Noche»), claro papel («Papel») y automático según Windows.
 - **5 acentos**: ámbar, menta, cielo, rosa y violeta (independientes del color del perfil).
 - **Nueva pestaña editorial**: tipografía serif Instrument Serif, buscador central, accesos a sitios frecuentes/favoritos, contadores de bloqueo y atajos visibles. Se adapta al tema y al modo privado.
@@ -193,8 +196,10 @@ Vela.exe --help                   # ayuda y atajos
 | `Ctrl+T` | Nueva pestaña |
 | `Ctrl+W` | Cerrar pestaña |
 | `Ctrl+Shift+T` | Recuperar pestaña cerrada |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Siguiente / anterior pestaña |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Selector de pestañas: siguiente / anterior (suelta Ctrl para abrir) |
+| `Alt+Tab` / `Alt+Shift+Tab` | Cambiar de pestaña dentro de Vela (opcional en Ajustes → Pestañas y navegación) |
 | `Ctrl+1…9` | Ir a la pestaña 1–9 |
+| `F11` | Pantalla completa de Vela (oculta la interfaz) |
 | `Ctrl+L` o `F6` | Enfocar la barra de direcciones |
 | `Ctrl+K` o `Ctrl+Shift+P` | Abrir la paleta de comandos |
 | `Ctrl+F` | Buscar en la página |
@@ -210,7 +215,7 @@ Vela.exe --help                   # ayuda y atajos
 | `Ctrl+Shift+N` | Nueva ventana privada |
 | `Ctrl++` / `Ctrl+−` / `Ctrl+0` | Zoom más / menos / restablecer |
 | `Ctrl+Shift+Supr` | Abrir ajustes de privacidad |
-| `Esc` | Cerrar panel, búsqueda, modo lectura o menú |
+| `Esc` | Salir de pantalla completa, cerrar panel, búsqueda, modo lectura o menú |
 | Clic central / `Ctrl+clic` en enlace | Abrir en pestaña nueva (segundo plano) |
 | `Shift+clic` en enlace | Abrir en pestaña nueva (primer plano) |
 
@@ -271,13 +276,13 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 - La UI envía `window.ipc.postMessage(JSON.stringify({cmd: ...}))`.
 - Rust responde evaluando JavaScript: `window.__vela.onInit`, `onState`, `onHistory`, `onEvent`, `onCommand`, `onFindResult`.
 - Las páginas usan su propio canal con token: `{source:"page", token, type, ...}`. Solo se aceptan mensajes con el token correcto.
-- El chrome ocupa solo la cabecera (86 px) cuando hay una página visible. Para paneles, paleta, omnibox o nueva pestaña, el chrome se expande a toda la ventana y oculta temporalmente los WebViews de contenido; al cerrar, vuelve a su sitio. La barra de búsqueda en página añade 46 px y empuja el contenido hacia abajo para que sigas viendo la página mientras buscas.
+- El chrome ocupa solo la cabecera (86 px, más 34 px si la barra de favoritos está visible) cuando hay una página visible. Para el omnibox, la paleta o los paneles abiertos desde la nueva pestaña, el chrome se expande a toda la ventana. Sobre una página, los paneles se dibujan en una **tarjeta flotante** (el WebView del chrome se coloca como ventana hija centrada y se sube en el orden Z) mientras la página ocupa toda la ventana detrás. Cuando una página pide pantalla completa, la ventana pasa a modo borderless de Windows y el WebView de la página ocupa el monitor entero; la interfaz se oculta. La barra de búsqueda en página añade 46 px y empuja el contenido hacia abajo para que sigas viendo la página mientras buscas.
 
 ### Decisiones técnicas
 
 - **¿Por qué WebView2 y no un motor propio?** Escribir un motor web completo es un proyecto de años. WebView2 es el motor Chromium que ya viene con Windows, se actualiza con el sistema y nos permite dedicar el esfuerzo a lo que diferencia a Vela: privacidad, interfaz, pestañas, comandos y experiencia. El shell, la lógica y la privacidad son Rust nativo; el render de páginas es WebView2.
 - **¿Por qué dos/tres WebViews y no uno?** Un solo WebView con la UI y las páginas en iframes no funciona: miles de sitios prohíben iframes. Un WebView para el chrome y un WebView por pestaña da aislamiento real, conserva el estado de cada pestaña y permite ocultar el chrome cuando no se necesita.
-- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~4,8 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
+- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~4,9 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
 - **¿Por qué JSON local y no SQLite?** Para el volumen de un navegador personal (miles de entradas), JSON atómico es suficiente, fácil de inspeccionar, exportar y borrar, y evita dependencias nativas. Si Vela crece, SQLite será una evolución natural.
 
 ---
@@ -366,7 +371,8 @@ Todo vive en `%LOCALAPPDATA%\Vela\`:
 | Archivo / carpeta | Contenido |
 | --- | --- |
 | `profiles.json` | Lista de perfiles (id, nombre, emoji, color) y cuál está activo. |
-| `profiles\<id>\settings.json` | Tema, acento, búsqueda, privacidad (DNT, Solo HTTPS, escudo), nueva pestaña, descargas, sugerencias y actualizaciones. |
+| `profiles\<id>\settings.json` | Tema, acento, búsqueda, privacidad (DNT, Solo HTTPS, escudo), nueva pestaña (estilo, fondo, animación, velo), barra de favoritos, pestañas (Alt+Tab, nuevas junto a la actual), descargas, sugerencias y actualizaciones. |
+| `profiles\<id>\newtab-bg.img` | Imagen de fondo propia de la nueva pestaña (opcional, copiada al elegirla; servida solo en local por `vela://`). |
 | `profiles\<id>\bookmarks.json` | Favoritos del perfil (título, URL, fecha). |
 | `profiles\<id>\history.json` | Historial local del perfil (máx. 2500 entradas), con título, URL, favicon, visitas y última visita. |
 | `profiles\<id>\downloads.json` | Lista de descargas del perfil (los archivos van a la carpeta de Descargas configurada). |
@@ -396,6 +402,9 @@ Vela es un navegador real y usable, pero es joven. Esto es lo que **no** hace to
 - **Progreso de descargas**: la lista muestra «Descargando» y luego «Completada/Fallida», sin barra de progreso ni pausa/reanudar.
 - **Perfiles**: cada perfil abre su propia ventana y cierra la anterior al cambiar; no hay aún sincronización entre perfiles ni contraseñas/extensiones por perfil. El límite es de 12 perfiles.
 - **Importación**: se importan favoritos e historial, **no** contraseñas, cookies, extensiones ni ajustes del navegador de origen. La lectura de historial usa SQLite embebido y copias temporales; si el navegador de origen está bloqueado de forma exclusiva puede fallar la lectura (reintenta con el navegador cerrado). El archivo HTML debe estar exportado en formato Netscape (el que generan Chrome, Edge, Firefox, Brave, Vivaldi, Opera y Safari).
+- **Alt+Tab entre pestañas (experimental)**: cuando lo activas en Ajustes, un gancho de teclado de bajo nivel intercepta Alt+Tab / Alt+Mayús+Tab solo mientras la ventana de Vela está en primer plano y hay más de una pestaña; con una sola pestaña o el ajuste desactivado, Alt+Tab funciona como siempre en Windows. Algunos teclados o utilidades de accesibilidad que envían Alt+Tab de forma sintética podrían no pasar por el gancho.
+- **Pantalla completa**: los vídeos y páginas que usan la API estándar `requestFullscreen` ocupan el monitor completo; si un sitio implementa su propio «cine» simulado sin esa API, solo ocultará su propia interfaz. En pantalla completa de página, `Esc` la cierra; `F11` alterna la de Vela.
+- **Fondos animados**: los de canvas (Partículas y Estrellas) se pausan cuando la nueva pestaña no está visible y respetan `prefers-reduced-motion`, el ajuste «Animar el fondo» y el de animaciones de interfaz. La imagen propia debe ser PNG, JPG, WebP, GIF o BMP de hasta 16 MB.
 - **Actualizador**: descarga desde GitHub Releases por HTTPS y reemplaza el ejecutable/DLL; no verifica firma de código propia (Vela no está firmado). Si Vela está en una carpeta protegida (por ejemplo `Program Files`) el reemplazo puede requerir permisos de administrador. Los datos y perfiles se conservan; las pestañas se restauran según el ajuste de sesión. En el lanzador local (Python + `vela.dll`), el actualizador requiere que la release publique `vela.dll` como asset.
 - **Solo HTTPS (experimental)**: convierte `http://` en `https://` al navegar; un sitio que solo funcione por HTTP dejará de cargar mientras esté activo (puedes desactivarlo en Ajustes).
 - **Solo Windows x64** por ahora (la arquitectura Rust/wry es portable, pero la integración WebView2, iconos y pruebas son Windows).

@@ -272,7 +272,7 @@
     const showOverlay = !!ui.overlay;
     const localFull = !!(state.full || ui.overlay || showSwitcher);
     const showNewtab = !showOverlay && !showSwitcher && !!active && isNewtab(active);
-    const sheet = showOverlay && isSheetOverlay();
+    const sheet = (showOverlay && isSheetOverlay()) || (showSwitcher && !!active && !isNewtab(active));
     const showStage = localFull && (showOverlay || showNewtab || showSwitcher);
     els.app.dataset.full = localFull ? 'true' : 'false';
     els.app.dataset.sheet = sheet ? 'true' : 'false';
