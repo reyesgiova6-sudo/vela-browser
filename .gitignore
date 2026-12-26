@@ -10,3 +10,6 @@ hello_gnu_test.exe
 # Lanzador local para equipos con Smart App Control (no se publica)
 /local/
 /Vela-local.lnk
+
+# Fixtures locales del actualizador (no se publican)
+/ui/update-fixture/

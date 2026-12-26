@@ -7,10 +7,12 @@
 //! Solo se conecta a la API de GitHub y al enlace de descarga de la release.
 //! Se puede desactivar la comprobación automática en Ajustes.
 
-use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,34 +119,88 @@ fn api_url() -> String {
         .unwrap_or_else(|| DEFAULT_API_URL.to_string())
 }
 
-fn http_get(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(45))
-        .timeout_write(Duration::from_secs(20))
-        .user_agent(&format!(
-            "Vela/{} (+https://github.com/reyesgiova6-sudo/vela-browser)",
-            CURRENT_VERSION
-        ))
-        .build();
-    let response = agent
-        .get(url)
-        .set("Accept", "application/vnd.github+json, application/octet-stream;q=0.9, */*;q=0.8")
-        .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(code, _) => format!("GitHub respondió HTTP {code}"),
-            ureq::Error::Transport(t) => format!("Sin conexión con GitHub: {t}"),
-        })?;
-    let mut buf = Vec::new();
-    response
-        .into_reader()
-        .take(max_bytes + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Error de lectura: {e}"))?;
-    if buf.len() as u64 > max_bytes {
+fn user_agent() -> String {
+    format!(
+        "Vela/{} (+https://github.com/reyesgiova6-sudo/vela-browser)",
+        CURRENT_VERSION
+    )
+}
+
+fn curl_executable() -> PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let p = PathBuf::from(root).join("System32").join("curl.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("curl.exe")
+}
+
+/// Descarga una URL a un archivo usando el `curl.exe` firmado que incluye Windows 10/11.
+/// Evita dependencias TLS pesadas y usa el almacén de certificados del sistema.
+fn curl_fetch(url: &str, dest: &Path, max_bytes: u64) -> Result<u64, String> {
+    let _ = fs::remove_file(dest);
+    let max_text = max_bytes.to_string();
+    let accept = "Accept: application/vnd.github+json, application/octet-stream;q=0.9, */*;q=0.8";
+    let ua = user_agent();
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new(curl_executable())
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            &max_text,
+            "-A",
+            &ua,
+            "-H",
+            accept,
+            "-o",
+        ])
+        .arg(dest)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar curl.exe: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let last = err.lines().last().unwrap_or("").trim().chars().take(180).collect::<String>();
+        let _ = fs::remove_file(dest);
+        let code = output.status.code().unwrap_or(-1);
+        return Err(if last.is_empty() {
+            format!("No se pudo conectar con GitHub (curl código {code}).")
+        } else {
+            format!("No se pudo conectar con GitHub (curl {code}): {last}")
+        });
+    }
+    let size = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        let _ = fs::remove_file(dest);
+        return Err("GitHub devolvió una respuesta vacía.".into());
+    }
+    if size > max_bytes {
+        let _ = fs::remove_file(dest);
         return Err("La respuesta es demasiado grande.".into());
     }
-    Ok(buf)
+    Ok(size)
+}
+
+fn http_get(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("vela-http-{}-{nanos}.tmp", std::process::id()));
+    let result = curl_fetch(url, &tmp, max_bytes).and_then(|_| {
+        fs::read(&tmp).map_err(|e| format!("No se pudo leer la respuesta: {e}"))
+    });
+    let _ = fs::remove_file(&tmp);
+    result
 }
 
 fn parse_versions(version: &str) -> Vec<u64> {
@@ -270,35 +326,48 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
                 "Esta release no publica vela.dll; descarga el ZIP manualmente.".into(),
             );
         };
-        let bytes = match http_get(url, MAX_DOWNLOAD) {
-            Ok(b) => b,
+        let path = dir.join(format!("vela-{version}.dll"));
+        let size = match curl_fetch(url, &path, MAX_DOWNLOAD) {
+            Ok(n) => n,
             Err(e) => return DownloadResult::Error(e),
         };
-        if !looks_like_pe(&bytes) {
+        let mut head = [0u8; 64];
+        let ok = File::open(&path)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .map(|_| looks_like_pe(&head))
+            .unwrap_or(false);
+        if !ok {
+            let _ = fs::remove_file(&path);
             return DownloadResult::Error("El archivo descargado no es una DLL válida.".into());
-        }
-        let path = dir.join(format!("vela-{version}.dll"));
-        if let Err(e) = fs::write(&path, &bytes) {
-            return DownloadResult::Error(format!("No se pudo guardar la actualización: {e}"));
         }
         return DownloadResult::Ready(UpdateArtifact {
             path: path.to_string_lossy().to_string(),
             kind: "dll".into(),
             version: info.version.clone(),
-            size: bytes.len() as u64,
+            size,
         });
     }
 
     let Some(url) = info.zip_url.as_deref() else {
         return DownloadResult::Error("La release no incluye Vela-windows-x64.zip.".into());
     };
-    let bytes = match http_get(url, MAX_DOWNLOAD) {
-        Ok(b) => b,
-        Err(e) => return DownloadResult::Error(e),
+    let zip_tmp = dir.join(format!("Vela-{version}.zip.part"));
+    if let Err(e) = curl_fetch(url, &zip_tmp, MAX_DOWNLOAD) {
+        return DownloadResult::Error(e);
+    }
+    let file = match File::open(&zip_tmp) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = fs::remove_file(&zip_tmp);
+            return DownloadResult::Error(format!("No se pudo abrir el ZIP descargado: {e}"));
+        }
     };
-    let mut archive = match zip::ZipArchive::new(Cursor::new(bytes)) {
+    let mut archive = match zip::ZipArchive::new(file) {
         Ok(a) => a,
-        Err(e) => return DownloadResult::Error(format!("El ZIP de la actualización no es válido: {e}")),
+        Err(e) => {
+            let _ = fs::remove_file(&zip_tmp);
+            return DownloadResult::Error(format!("El ZIP de la actualización no es válido: {e}"));
+        }
     };
     let mut exe_bytes: Option<Vec<u8>> = None;
     for i in 0..archive.len() {
@@ -308,12 +377,15 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
         if file_name == "vela.exe" {
             let mut data = Vec::new();
             if entry.take(MAX_DOWNLOAD).read_to_end(&mut data).is_err() {
+                let _ = fs::remove_file(&zip_tmp);
                 return DownloadResult::Error("No se pudo leer Vela.exe del ZIP.".into());
             }
             exe_bytes = Some(data);
             break;
         }
     }
+    drop(archive);
+    let _ = fs::remove_file(&zip_tmp);
     let Some(data) = exe_bytes else {
         return DownloadResult::Error("El ZIP no contiene Vela.exe.".into());
     };

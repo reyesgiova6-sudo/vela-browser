@@ -13,7 +13,7 @@
 
 Vela nace de una idea sencilla: un navegador debería estar de tu lado y apartarse del camino. Sin anuncios, sin rastreadores, sin cuentas, sin telemetría y sin funciones que te distraigan. Solo tú y la web, con una interfaz cuidada que se adapta a ti.
 
-- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~3,5 MB (ZIP ~1,4 MB); no empaqueta Chromium ni Electron.
+- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~5,8 MB (ZIP ~2,8 MB); no empaqueta Chromium ni Electron.
 - **Cero anuncios y rastreadores** gracias a un escudo local con **91 972 dominios** embebidos, prevención de rastreo estricta de WebView2, cabeceras `DNT`/`Sec-GPC` y limpieza de parámetros de seguimiento.
 - **Cero rastreo propio**: sin analítica, sin cuentas, sin servidores de Vela, sin fuentes remotas, sin servicio remoto de favicons.
 - **Pestañas de verdad**: cada pestaña tiene su propio WebView, conserva su página y su historial, se puede arrastrar para reordenar y recuperar si la cierras.
@@ -147,13 +147,14 @@ Vela.exe --help                   # ayuda y atajos
 | Pregunta | Respuesta de Vela |
 | --- | --- |
 | ¿Vela recopila telemetría o estadísticas de uso? | **No.** No hay código de analítica ni peticiones a servidores nuestros. |
-| ¿Se descargan listas de bloqueo o actualizaciones en segundo plano? | **No.** La lista viaja dentro del ejecutable. Las actualizaciones del motor WebView2 las gestiona Windows/Edge, no Vela. |
+| ¿Se descargan listas de bloqueo o actualizaciones en segundo plano? | **No** para las listas: viajan dentro del ejecutable. Las actualizaciones solo se consultan en GitHub Releases si `Buscar actualizaciones automáticamente` está activo (se puede desactivar); no se envía ningún dato tuyo, solo la petición HTTPS a `api.github.com` / `github.com`. Las actualizaciones de WebView2 las gestiona Windows/Edge. |
 | ¿Se usan fuentes, iconos o favicons de terceros? | **No.** Fuentes e iconos están embebidos. Los favicons se piden directamente al sitio que visitas. |
 | ¿Se guarda el historial? | Solo en local, en `%LOCALAPPDATA%\Vela\history.json`, y solo si no estás en una ventana privada. Puedes borrarlo desde el panel de historial o Ajustes. |
 | ¿Las ventanas privadas dejan rastro? | Usan un perfil temporal aislado que se programa para borrarse al cerrar. El historial, favoritos, descargas y sesión no se escriben en disco. |
 | ¿Las páginas pueden leer mi historial o favoritos? | **No.** La interfaz vive en otro WebView aislado y las páginas no tienen acceso a su DOM ni a sus datos. |
 | ¿Puedo usar Vela sin conexión? | La interfaz y el escudo funcionan sin conexión; las páginas web, obviamente, necesitan internet. |
 | ¿Vela tiene cuenta, sync o VPN? | **No.** Esta versión no incluye cuentas, sincronización ni VPN. |
+| ¿Cómo se actualiza? | Consulta la última Release de GitHub, descarga `Vela-windows-x64.zip` (o `vela.dll` en el lanzador local), reemplaza el ejecutable y se reinicia. Sin firmas de código propias; la descarga va por HTTPS desde GitHub. |
 
 > **Nota honesta:** «cero anuncios» significa que Vela bloquea la publicidad y los rastreadores de la lista local y de la prevención de rastreo. Algún anuncio servido desde el mismo dominio que el contenido (first-party) o algún sitio con escudo desactivado podría seguir apareciendo. Si una página se rompe, desactiva el escudo solo para ese sitio.
 
@@ -226,7 +227,9 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 | `src/main.rs` | Arranque, CLI (`--private`, `--help`, `--version`), ventana tao, bucle de eventos y salida. |
 | `src/app.rs` | Núcleo: pestañas, creación perezosa de WebViews, layout de chrome/contenido, IPC, comandos, persistencia, ventana privada. |
 | `src/privacy.rs` | Lista de bloqueo embebida, handler de red WebView2, cabeceras DNT/GPC, prevención de rastreo y borrado de datos. |
-| `src/store.rs` | Modelos y persistencia JSON atómica: ajustes, favoritos, historial, descargas, sesión, estadísticas, top sites. |
+| `src/store.rs` | Modelos y persistencia JSON atómica: perfiles, ajustes, favoritos, historial, descargas, sesión, estadísticas, top sites y migración desde 0.1. |
+| `src/import.rs` | Importador local: Chrome/Edge/Brave/Chromium/Vivaldi/Opera (`Bookmarks` JSON + `History` SQLite), Firefox (`places.sqlite`) y archivos HTML de favoritos. Lee copias temporales y no modifica el origen. |
+| `src/updater.rs` | Actualizador GitHub Releases: consulta `releases/latest`, compara versiones, descarga y extrae `Vela.exe` del ZIP o descarga `vela.dll`, y aplica el reemplazo con respaldo `.old`. |
 | `src/urls.rs` | Parseo de la barra de direcciones, motores, bangs, limpieza de parámetros, utilidades de dominio y nombre de archivo. |
 | `src/scripts.rs` | Sirve los assets embebidos por el protocolo `vela://` con CSP y genera los scripts de contenido. |
 | `scripts/content_init.js` | Se inyecta en cada página: atajos, enlaces, favicon/meta, navegaciones SPA, búsqueda en página, cosmética del escudo. |
@@ -247,7 +250,7 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 
 - **¿Por qué WebView2 y no un motor propio?** Escribir un motor web completo es un proyecto de años. WebView2 es el motor Chromium que ya viene con Windows, se actualiza con el sistema y nos permite dedicar el esfuerzo a lo que diferencia a Vela: privacidad, interfaz, pestañas, comandos y experiencia. El shell, la lógica y la privacidad son Rust nativo; el render de páginas es WebView2.
 - **¿Por qué dos/tres WebViews y no uno?** Un solo WebView con la UI y las páginas en iframes no funciona: miles de sitios prohíben iframes. Un WebView para el chrome y un WebView por pestaña da aislamiento real, conserva el estado de cada pestaña y permite ocultar el chrome cuando no se necesita.
-- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~3,5 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
+- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~5,8 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
 - **¿Por qué JSON local y no SQLite?** Para el volumen de un navegador personal (miles de entradas), JSON atómico es suficiente, fácil de inspeccionar, exportar y borrar, y evita dependencias nativas. Si Vela crece, SQLite será una evolución natural.
 
 ---
@@ -306,10 +309,13 @@ vela-browser/
 │  ├─ reader.js                  modo lectura
 │  └─ make_icon.py               generador de iconos
 ├─ src/
-│  ├─ main.rs                    arranque + bucle de eventos
-│  ├─ app.rs                     núcleo del navegador
+│  ├─ main.rs                    arranque + CLI
+│  ├─ lib.rs                     run_gui + exports C (vela_run, vela_run_profile)
+│  ├─ app.rs                     núcleo del navegador (pestañas, perfiles, IPC, actualizador)
 │  ├─ privacy.rs                 escudo y privacidad WebView2
-│  ├─ store.rs                   persistencia local
+│  ├─ import.rs                  importación desde otros navegadores
+│  ├─ updater.rs                 actualizador GitHub Releases
+│  ├─ store.rs                   persistencia local y perfiles
 │  ├─ urls.rs                    omnibox, motores, bangs, limpieza
 │  └─ scripts.rs                 assets embebidos + scripts
 ├─ ui/
@@ -332,17 +338,21 @@ Todo vive en `%LOCALAPPDATA%\Vela\`:
 
 | Archivo / carpeta | Contenido |
 | --- | --- |
-| `settings.json` | Tema, acento, motor de búsqueda, toggles de privacidad, excepciones del escudo. |
-| `bookmarks.json` | Favoritos (título, URL, fecha). |
-| `history.json` | Historial local (máx. 2500 entradas), con título, URL, favicon, visitas y última visita. |
-| `downloads.json` | Lista de descargas (los archivos van a tu carpeta `Descargas` de Windows). |
-| `stats.json` | Contadores locales de bloqueos por día (máx. 120 días). |
-| `session.json` | Pestañas abiertas y pestaña activa para restaurar la sesión. |
-| `WebView2\` | Perfil de WebView2 (cookies, caché, almacenamiento de sitios). Se borra desde Ajustes → Privacidad. |
+| `profiles.json` | Lista de perfiles (id, nombre, emoji, color) y cuál está activo. |
+| `profiles\<id>\settings.json` | Tema, acento, búsqueda, privacidad (DNT, Solo HTTPS, escudo), nueva pestaña, descargas, sugerencias y actualizaciones. |
+| `profiles\<id>\bookmarks.json` | Favoritos del perfil (título, URL, fecha). |
+| `profiles\<id>\history.json` | Historial local del perfil (máx. 2500 entradas), con título, URL, favicon, visitas y última visita. |
+| `profiles\<id>\downloads.json` | Lista de descargas del perfil (los archivos van a la carpeta de Descargas configurada). |
+| `profiles\<id>\stats.json` | Contadores locales de bloqueos por día (máx. 120 días). |
+| `profiles\<id>\session.json` | Pestañas abiertas y pestaña activa para restaurar la sesión. |
+| `profiles\<id>\WebView2\` | Perfil de WebView2 del perfil (cookies, caché, almacenamiento de sitios). Se borra desde Ajustes → Privacidad. |
+| `updates\` | Descargas temporales del actualizador (`vela-<versión>.dll` o `Vela-<versión>.exe`); se limpian las de más de 14 días. |
 
-Las ventanas privadas usan `%TEMP%\VelaPrivate-<pid>-<nanos>\WebView2\` y no leen ni escriben los archivos anteriores. Al cerrar, Vela programa `rmdir /s /q` sobre esa carpeta temporal.
+Al actualizar desde la **versión 0.1**, los archivos antiguos de la raíz y `WebView2\` se mueven automáticamente a `profiles\default\` (perfil **Principal**).
 
-> **Desarrollo y pruebas:** define `VELA_DATA_DIR=C:\ruta\a\mi\perfil` antes de lanzar Vela para usar otro directorio de datos (útil para probar sin tocar tu perfil real o para llevarte Vela en un USB).
+Las ventanas privadas usan `%TEMP%\VelaPrivate-<pid>-<nanos>\WebView2\`, no usan perfiles ni leen/escriben los archivos anteriores, y su carpeta se borra al cerrar.
+
+> **Desarrollo y pruebas:** define `VELA_DATA_DIR=C:\ruta\a\mi\perfil` antes de lanzar Vela para usar otro directorio de datos (útil para probar sin tocar tu perfil real o para llevarte Vela en un USB). Ahí se crearán `profiles.json` y `profiles\…`.
 
 ---
 
@@ -357,25 +367,25 @@ Vela es un navegador real y usable, pero es joven. Esto es lo que **no** hace to
 - **Modo lectura heurístico**: funciona bien en artículos, blogs y documentación; en apps web o páginas muy dinámicas puede no encontrar contenido suficiente y avisa con un toast.
 - **Buscador en página**: usa `CSS Custom Highlight API`; en páginas con contenido dentro de iframes de otro origen no encontrará texto dentro del iframe (igual que muchos navegadores).
 - **Progreso de descargas**: la lista muestra «Descargando» y luego «Completada/Fallida», sin barra de progreso ni pausa/reanudar.
-- **Sin gestor de ventanas múltiples**: cada ventana privada es un proceso independiente; no hay «Nueva ventana» normal ni arrastrar pestañas entre ventanas.
-- **Sin pestañas verticales, grupos de pestañas, split view ni workspaces** todavía.
-- **Sin importación automática** de favoritos/historial de otros navegadores (se puede añadir en el futuro).
-- **Sin actualizador automático**: las releases se publican en GitHub; WebView2 se actualiza por Windows.
+- **Perfiles**: cada perfil abre su propia ventana y cierra la anterior al cambiar; no hay aún sincronización entre perfiles ni contraseñas/extensiones por perfil. El límite es de 12 perfiles.
+- **Importación**: se importan favoritos e historial, **no** contraseñas, cookies, extensiones ni ajustes del navegador de origen. La lectura de historial usa SQLite embebido y copias temporales; si el navegador de origen está bloqueado de forma exclusiva puede fallar la lectura (reintenta con el navegador cerrado). El archivo HTML debe estar exportado en formato Netscape (el que generan Chrome, Edge, Firefox, Brave, Vivaldi, Opera y Safari).
+- **Actualizador**: descarga desde GitHub Releases por HTTPS y reemplaza el ejecutable/DLL; no verifica firma de código propia (Vela no está firmado). Si Vela está en una carpeta protegida (por ejemplo `Program Files`) el reemplazo puede requerir permisos de administrador. Los datos y perfiles se conservan; las pestañas se restauran según el ajuste de sesión. En el lanzador local (Python + `vela.dll`), el actualizador requiere que la release publique `vela.dll` como asset.
+- **Solo HTTPS (experimental)**: convierte `http://` en `https://` al navegar; un sitio que solo funcione por HTTP dejará de cargar mientras esté activo (puedes desactivarlo en Ajustes).
 - **Solo Windows x64** por ahora (la arquitectura Rust/wry es portable, pero la integración WebView2, iconos y pruebas son Windows).
-- **El ejecutable no está firmado**: SmartScreen puede avisar.
+- **El ejecutable no está firmado**: SmartScreen puede avisar y Smart App Control puede bloquearlo en equipos nuevos.
 
 ### Próximos pasos soñados
 
 1. **Pestañas verticales y grupos** inspirados en Vivaldi/Firefox/Arc, con vista de sidebar opcional.
-2. **Workspaces/espacios** con perfiles de color y pestañas ancladas.
-3. **Importar favoritos** desde HTML/Edge/Chrome/Firefox.
-4. **Permisos por sitio** con diálogo claro y memoria de decisión.
-5. **Listas de bloqueo opcionales** (EasyList/EasyPrivacy) con actualización manual firmada, manteniendo la lista local por defecto.
-6. **Split view** y **Peek** para enlaces.
-7. **Progreso y pausa de descargas** usando los eventos de descarga de WebView2.
-8. **Búsqueda de texto completo en historial** (índice local) al estilo Min.
-9. **Tema de lector y tipografía configurables**, notas y resaltados locales.
-10. **Pruebas E2E de UI** con WebDriver/Playwright y pruebas de integración de red.
+2. **Permisos por sitio** con diálogo claro y memoria de decisión.
+3. **Listas de bloqueo opcionales** (EasyList/EasyPrivacy) con actualización manual firmada, manteniendo la lista local por defecto.
+4. **Split view** y **Peek** para enlaces.
+5. **Progreso y pausa de descargas** usando los eventos de descarga de WebView2.
+6. **Búsqueda de texto completo en historial** (índice local) al estilo Min.
+7. **Tema de lector y tipografía configurables**, notas y resaltados locales.
+8. **Importar contraseñas/extensiones** (requiere descifrado e integración con el almacén de Windows; fuera del alcance actual).
+9. **Firma de código y actualizaciones diferenciales** para evitar avisos de SmartScreen.
+10. **Pruebas E2E de UI** con WebDriver/Playwright integradas en el repositorio.
 
 ---
 
