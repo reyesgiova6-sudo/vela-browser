@@ -1177,22 +1177,45 @@
     const q = String(rawQuery || '').trim();
     const items = [];
     const seen = new Set();
-    if (q) items.push(webActionItem(q));
+    const webItem = q ? webActionItem(q) : null;
 
     let actions = actionItems().filter((a) => !a.disabled);
+    let scoredActions = [];
     if (q) {
-      actions = actions.map((a) => {
+      scoredActions = actions.map((a) => {
         const score = Math.max(
           fuzzyScore(a.title, q),
           fuzzyScore(a.keywords || '', q) * 0.72,
           fuzzyScore(a.subtitle || '', q) * 0.3
         );
         return { a, score };
-      }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score).map((x) => x.a);
+      }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score);
+      actions = scoredActions.map((x) => x.a);
     }
-    for (const a of actions.slice(0, q ? 7 : 12)) {
-      items.push({ kind: 'action', group: 'Acciones', title: a.title, subtitle: a.subtitle, icon: a.icon, hint: a.hint, run: a.run, keep: a.keep });
+
+    // Si lo escrito coincide claramente con un comando, los comandos van primero.
+    // Si parece una URL, un bang o una búsqueda, la acción web va primero.
+    let actionsFirst = false;
+    if (q && scoredActions.length) {
+      const top = scoredActions[0].a;
+      const ql = q.toLowerCase();
+      const title = top.title.toLowerCase();
+      const tokens = ql.split(/\s+/).filter(Boolean);
+      const hay = `${title} ${(top.keywords || '').toLowerCase()}`;
+      const strong = title === ql || title.startsWith(ql) || tokens.every((t) => hay.includes(t));
+      actionsFirst = strong && !looksLikeUrl(q) && !q.startsWith('!');
     }
+
+    const addActions = () => {
+      for (const a of actions.slice(0, q ? 7 : 12)) {
+        items.push({ kind: 'action', group: 'Acciones', title: a.title, subtitle: a.subtitle, icon: a.icon, hint: a.hint, run: a.run, keep: a.keep });
+      }
+    };
+    const addWeb = () => {
+      if (webItem) items.push(webItem);
+    };
+
+    if (actionsFirst) { addActions(); addWeb(); } else { addWeb(); addActions(); }
 
     if (q) {
       addMatching(items, seen, 'tab', 'Pestañas abiertas', 'Pestaña', state.tabs.filter((t) => t.id !== state.activeTabId && t.url), q, 3);
@@ -1826,7 +1849,7 @@
     // Si Rust cerró el overlay (navegación, cambio de pestaña, find…), cerramos el local.
     if (ui.overlay) {
       const hold = Date.now() < (ui.overlayHoldUntil || 0);
-      if (activeChanged || (!state.overlayOpen && !hold)) {
+      if (activeChanged || (!state.overlayOpen && (prevOverlayOpen || !hold))) {
         closeOverlayLocal();
       }
     }
