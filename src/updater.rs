@@ -483,4 +483,93 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), b"OLD-BINARY");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn descarga_zip_y_dll_desde_un_servidor_local() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!("vela-updater-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("fixture.zip");
+        let exe_bytes = {
+            let mut v = b"MZ".to_vec();
+            v.extend(std::iter::repeat(b'X').take(4000));
+            v
+        };
+        write_test_zip(&zip_path, &exe_bytes).unwrap();
+        let zip_bytes = fs::read(&zip_path).unwrap();
+        let dll_bytes = {
+            let mut v = b"MZ".to_vec();
+            v.extend(std::iter::repeat(b'D').take(3000));
+            v
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let json = format!(
+            r#"{{"tag_name":"v99.0.0","body":"Novedades de prueba","published_at":"2026-12-27T00:00:00Z","html_url":"https://example.com/release","assets":[{{"name":"Vela-windows-x64.zip","size":{},"browser_download_url":"http://127.0.0.1:{port}/Vela-test.zip"}},{{"name":"vela.dll","size":{},"browser_download_url":"http://127.0.0.1:{port}/vela-test.dll"}}]}}"#,
+            zip_bytes.len(),
+            dll_bytes.len()
+        );
+        let json_bytes = Arc::new(json.into_bytes());
+        let zip_shared = Arc::new(zip_bytes);
+        let dll_shared = Arc::new(dll_bytes);
+        let dll_expected = Arc::clone(&dll_shared);
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (ctype, body): (&str, &Arc<Vec<u8>>) = if req.starts_with("GET /latest") {
+                    ("application/json", &json_bytes)
+                } else if req.starts_with("GET /Vela-test.zip") {
+                    ("application/zip", &zip_shared)
+                } else {
+                    ("application/octet-stream", &dll_shared)
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+
+        std::env::set_var("VELA_UPDATE_API_URL", format!("http://127.0.0.1:{port}/latest"));
+        std::env::set_var("VELA_DATA_DIR", &root);
+        let info = match check() {
+            ReleaseCheck::Available(info) => info,
+            ReleaseCheck::UpToDate { latest } => panic!("se esperaba versión nueva, llegó {latest}"),
+            ReleaseCheck::Error(e) => panic!("error de comprobación: {e}"),
+        };
+        assert_eq!(info.version, "99.0.0");
+        assert!(info.notes.contains("Novedades"));
+        let zip_art = match download(&info, false) {
+            DownloadResult::Ready(a) => a,
+            DownloadResult::Error(e) => panic!("error descargando zip: {e}"),
+        };
+        assert_eq!(fs::read(&zip_art.path).unwrap(), exe_bytes);
+        let dll_art = match download(&info, true) {
+            DownloadResult::Ready(a) => a,
+            DownloadResult::Error(e) => panic!("error descargando dll: {e}"),
+        };
+        assert_eq!(fs::read(&dll_art.path).unwrap(), *dll_expected);
+        // Aplicar el exe descargado sobre un ejecutable de prueba.
+        let current = root.join("Vela.exe");
+        fs::write(&current, b"OLD").unwrap();
+        let old = apply_exe_for_test(&PathBuf::from(&zip_art.path), &current).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), exe_bytes);
+        assert_eq!(fs::read(&old).unwrap(), b"OLD");
+
+        std::env::remove_var("VELA_UPDATE_API_URL");
+        std::env::remove_var("VELA_DATA_DIR");
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&root);
+    }
 }

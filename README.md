@@ -83,6 +83,7 @@ Vela.exe                          # abre una nueva pestaña
 Vela.exe https://github.com       # abre una URL
 Vela.exe "rust webview minimal"   # busca en tu motor predeterminado
 Vela.exe --private                # ventana privada aislada
+Vela.exe --profile trabajo        # abre un perfil concreto (id o nombre del perfil)
 Vela.exe --help                   # ayuda y atajos
 ```
 
@@ -128,8 +129,12 @@ Vela.exe --help                   # ayuda y atajos
 
 ### Personalización y detalles
 
+- **Perfiles aislados**: crea perfiles con nombre, emoji y color (Trabajo, Estudios, Personal…). Cada uno tiene su propia carpeta, su perfil de WebView2 y, por tanto, su historial, favoritos, cookies, ajustes, descargas y sesión. Cambiar de perfil abre una ventana nueva con ese perfil; se puede editar, eliminar (nunca el activo) y elegir con `Vela.exe --profile <id>`. Los datos de la versión 0.1 se migran automáticamente al perfil **Principal**.
+- **Importación desde otros navegadores**: detecta Chrome, Edge, Brave, Chromium, Vivaldi, Opera y Firefox instalados en el equipo y sus perfiles; importa **favoritos e historial** (lectura local en copias temporales, sin tocar el navegador de origen) y omite duplicados. También importa favoritos desde un archivo HTML exportado por cualquier navegador. No importa contraseñas, cookies ni extensiones.
+- **Actualizador integrado**: consulta las releases de GitHub, compara versiones, muestra las notas, descarga el ZIP portable (o `vela.dll` si usas el lanzador local), reemplaza el ejecutable y reinicia Vela conservando perfiles y datos. Se puede desactivar la comprobación automática en Ajustes.
+- **Más ajustes**: estilo de nueva pestaña (editorial/minimalista), animaciones, accesos directos y contadores en nueva pestaña, sugerencias locales por tipo (pestañas, favoritos, historial, sitios), DNT/Sec-GPC, modo **Solo HTTPS** (experimental), carpeta de descargas personalizada, restablecer ajustes y búsqueda de actualizaciones.
 - **Temas**: oscuro cálido («Noche»), claro papel («Papel») y automático según Windows.
-- **5 acentos**: ámbar, menta, cielo, rosa y violeta.
+- **5 acentos**: ámbar, menta, cielo, rosa y violeta (independientes del color del perfil).
 - **Nueva pestaña editorial**: tipografía serif Instrument Serif, buscador central, accesos a sitios frecuentes/favoritos, contadores de bloqueo y atajos visibles. Se adapta al tema y al modo privado.
 - **Paleta de comandos** (`Ctrl+K`): ejecuta acciones, salta a pestañas, favoritos, historial o sitios, o busca directamente. Inspirada en Quick Commands de Vivaldi, el command bar de Arc/Dia y el enfoque de Min.
 - **Interfaz accesible**: foco visible, roles ARIA en pestañas, interruptores y diálogos, `prefers-reduced-motion`, tamaños de objetivo táctil razonables y contraste cuidado.
