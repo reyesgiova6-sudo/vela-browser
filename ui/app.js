@@ -1849,7 +1849,7 @@
     // Si Rust cerró el overlay (navegación, cambio de pestaña, find…), cerramos el local.
     if (ui.overlay) {
       const hold = Date.now() < (ui.overlayHoldUntil || 0);
-      if (activeChanged || (!state.overlayOpen && (prevOverlayOpen || !hold))) {
+      if (activeChanged || (!state.overlayOpen && !hold)) {
         closeOverlayLocal();
       }
     }
@@ -1908,6 +1908,8 @@
     } else if (command === 'open_panel' && data && data.panel) {
       openOverlay(data.panel, { section: data.section || null });
     } else if (command === 'focus_find') {
+      // Si había un panel/omnibox local abierto, la búsqueda en página lo sustituye.
+      if (ui.overlay) closeOverlayLocal();
       els.findbar.hidden = false;
       requestAnimationFrame(() => {
         els.findInput.focus();

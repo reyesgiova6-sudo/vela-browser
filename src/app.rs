@@ -554,7 +554,14 @@ impl App {
                 });
             })
             .with_download_started_handler(move |dl_url, destination| {
-                let filename = extract_filename(&dl_url);
+                // WebView2 ya propone un nombre (Content-Disposition, atributo download…).
+                // Lo respetamos si existe; si no, lo deducimos de la URL.
+                let suggested = destination
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(store::sanitize_filename)
+                    .filter(|s| !s.is_empty() && s != "descarga");
+                let filename = suggested.unwrap_or_else(|| extract_filename(&dl_url));
                 let dir = store::downloads_dir();
                 let _ = fs::create_dir_all(&dir);
                 let path = store::unique_path(&dir, &filename);
