@@ -13,7 +13,7 @@
 
 Vela nace de una idea sencilla: un navegador debería estar de tu lado y apartarse del camino. Sin anuncios, sin rastreadores, sin cuentas, sin telemetría y sin funciones que te distraigan. Solo tú y la web, con una interfaz cuidada que se adapta a ti.
 
-- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~5,8 MB (ZIP ~2,8 MB); no empaqueta Chromium ni Electron.
+- **Shell nativo en Rust** con [`tao`](https://github.com/tauri-apps/tao) + [`wry`](https://github.com/tauri-apps/wry) sobre WebView2. Un solo `.exe` de ~4,8 MB (ZIP ~2,2 MB); no empaqueta Chromium ni Electron.
 - **Cero anuncios y rastreadores** gracias a un escudo local con **91 972 dominios** embebidos, prevención de rastreo estricta de WebView2, cabeceras `DNT`/`Sec-GPC` y limpieza de parámetros de seguimiento.
 - **Cero rastreo propio**: sin analítica, sin cuentas, sin servidores de Vela, sin fuentes remotas, sin servicio remoto de favicons.
 - **Pestañas de verdad**: cada pestaña tiene su propio WebView, conserva su página y su historial, se puede arrastrar para reordenar y recuperar si la cierras.
@@ -258,7 +258,7 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 
 - **¿Por qué WebView2 y no un motor propio?** Escribir un motor web completo es un proyecto de años. WebView2 es el motor Chromium que ya viene con Windows, se actualiza con el sistema y nos permite dedicar el esfuerzo a lo que diferencia a Vela: privacidad, interfaz, pestañas, comandos y experiencia. El shell, la lógica y la privacidad son Rust nativo; el render de páginas es WebView2.
 - **¿Por qué dos/tres WebViews y no uno?** Un solo WebView con la UI y las páginas en iframes no funciona: miles de sitios prohíben iframes. Un WebView para el chrome y un WebView por pestaña da aislamiento real, conserva el estado de cada pestaña y permite ocultar el chrome cuando no se necesita.
-- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~5,8 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
+- **¿Por qué sin Electron?** Electron empaqueta Chromium entero (~150 MB) y un runtime Node. Vela pesa ~4,8 MB, usa el WebView2 del sistema y tiene un núcleo Rust que controla todo.
 - **¿Por qué JSON local y no SQLite?** Para el volumen de un navegador personal (miles de entradas), JSON atómico es suficiente, fácil de inspeccionar, exportar y borrar, y evita dependencias nativas. Si Vela crece, SQLite será una evolución natural.
 
 ---
