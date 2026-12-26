@@ -73,6 +73,8 @@ pub struct Settings {
     pub suggest_sites: bool,
     /// Carpeta de descargas personalizada; vacío = carpeta Descargas del sistema.
     pub download_dir: String,
+    /// Buscar actualizaciones en GitHub al iniciar.
+    pub auto_check_updates: bool,
     /// Dominios donde el usuario desactivó el escudo.
     pub shield_exceptions: Vec<String>,
 }
@@ -97,6 +99,7 @@ impl Default for Settings {
             suggest_history: true,
             suggest_sites: true,
             download_dir: String::new(),
+            auto_check_updates: true,
             shield_exceptions: Vec::new(),
         }
     }

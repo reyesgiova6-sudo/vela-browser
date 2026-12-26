@@ -45,5 +45,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Vela-windows-x64.zip
+          files: |
+            dist/Vela-windows-x64.zip
+            dist/vela.dll
           generate_release_notes: true

@@ -10,6 +10,7 @@ pub mod import;
 pub mod privacy;
 pub mod scripts;
 pub mod store;
+pub mod updater;
 pub mod urls;
 
 use std::ffi::CStr;

@@ -51,8 +51,9 @@
       strict_tracking: true, restore_session: true, send_dnt: true, https_only: false,
       show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial', animations: true,
       suggest_tabs: true, suggest_bookmarks: true, suggest_history: true, suggest_sites: true,
-      download_dir: '', shield_exceptions: []
+      download_dir: '', auto_check_updates: true, shield_exceptions: []
     },
+    update: { status: 'idle', currentVersion: '0.2.0', latestVersion: '', notes: '', publishedAt: '', htmlUrl: '', assetName: '', assetSize: 0, error: '', mode: 'exe', canSelfUpdate: true },
     profiles: [],
     activeProfileId: 'default',
     canManageProfiles: true,
@@ -74,6 +75,7 @@
   };
 
   const DEFAULT_SETTINGS = JSON.parse(JSON.stringify(state.settings));
+  const DEFAULT_UPDATE = JSON.parse(JSON.stringify(state.update));
 
   const ui = {
     overlay: null,
@@ -782,10 +784,11 @@
     } else if (name === 'bookmarks') {
       renderBookmarksList();
       if (opts.focus) requestAnimationFrame(() => { const inp = $('#bmSearch'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } });
-    } else if (name === 'settings' && ui.settingsSection === 'privacy') {
+    } else if (name === 'settings' && ui.settingsSection) {
+      const section = ui.settingsSection;
       ui.settingsSection = null;
       requestAnimationFrame(() => {
-        const target = $('#settings-privacy');
+        const target = section === 'updates' ? $('#settings-updates') : (section === 'privacy' ? $('#settings-privacy') : null);
         if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start', behavior: 'smooth' });
       });
     } else if (name === 'profiles' && ui.openCreateProfile) {
@@ -944,6 +947,65 @@
     </div>`;
   }
 
+  function updaterCardHtml() {
+    const u = Object.assign({}, DEFAULT_UPDATE, state.update || {});
+    const cur = u.currentVersion || state.version || '';
+    const latest = u.latestVersion || '';
+    const status = u.status || 'idle';
+    const sizeTxt = u.assetSize ? `${(u.assetSize / 1048576).toFixed(1)} MB` : '';
+    const dllMode = u.mode === 'dll';
+    let tone = 'idle';
+    let headline = 'Comprobando si hay una versión nueva en GitHub.';
+    let detail = '';
+    let actions = '';
+    if (status === 'checking') {
+      tone = 'busy'; headline = 'Buscando actualizaciones en GitHub…'; detail = 'Comprobando la última release publicada.';
+    } else if (status === 'available') {
+      tone = 'available'; headline = `Nueva versión ${esc(latest)} disponible`; detail = `Tienes la ${esc(cur)}. ${dllMode ? 'Se descargará vela.dll' : 'Se descargará el ZIP portable'}${sizeTxt ? ` (${sizeTxt})` : ''}.`;
+      if (u.canSelfUpdate) actions += `<button class="btn primary" type="button" data-action="download-update">${icon('download')} Descargar e instalar</button>`;
+      else detail += ' Esta release no incluye el archivo adecuado para tu modo; descárgala manualmente desde GitHub.';
+    } else if (status === 'downloading') {
+      tone = 'busy'; headline = `Descargando Vela ${esc(latest)}…`; detail = 'La descarga se hace directamente desde GitHub Releases.';
+    } else if (status === 'ready') {
+      tone = 'ready'; headline = `Vela ${esc(latest)} lista para instalar`; detail = dllMode ? 'Se reemplazará vela.dll y se abrirá Vela con la nueva versión. Tu perfil y tus datos se conservan.' : 'Se reemplazará Vela.exe y se reiniciará el navegador. Tus perfiles y datos se conservan.';
+      actions += `<button class="btn primary" type="button" data-action="apply-update">${icon('refresh')} Reiniciar e instalar</button>`;
+    } else if (status === 'applying') {
+      tone = 'busy'; headline = 'Aplicando la actualización…'; detail = 'Vela se reiniciará en unos segundos.';
+    } else if (status === 'uptodate') {
+      tone = 'ok'; headline = `Estás al día · Vela ${esc(latest || cur)}`; detail = 'No hay versiones más recientes publicadas en GitHub.';
+    } else if (status === 'error') {
+      tone = 'error'; headline = 'No se pudo comprobar la actualización'; detail = u.error || 'Revisa tu conexión e inténtalo de nuevo.';
+    } else {
+      detail = state.settings.auto_check_updates === false ? 'La comprobación automática está desactivada; puedes buscar manualmente cuando quieras.' : 'Aún no se ha comprobado.';
+    }
+    const busy = status === 'checking' || status === 'downloading' || status === 'applying';
+    const notes = (status === 'available' || status === 'ready') && u.notes ? `<div class="update-notes">${esc(u.notes)}</div>` : '';
+    if (!actions.includes('check-updates')) {
+      actions += `<button class="btn ${status === 'error' || status === 'idle' ? 'primary' : 'ghost'}" type="button" data-action="check-updates" ${busy ? 'disabled' : ''}>${icon('refresh')} ${status === 'error' ? 'Reintentar' : 'Buscar actualizaciones'}</button>`;
+    }
+    if (u.htmlUrl && (status === 'available' || status === 'ready' || status === 'downloading')) {
+      actions += `<button class="btn ghost" type="button" data-action="open-external" data-url="${esc(u.htmlUrl)}">${icon('external')} Ver release</button>`;
+    }
+    const modeChip = dllMode ? '<span class="chip">Lanzador local · vela.dll</span>' : '<span class="chip">Vela.exe portable</span>';
+    return `<section class="setting-card wide" id="settings-updates">
+      <div class="update-top">
+        <div>
+          <h3>Actualizaciones</h3>
+          <p>Vela comprueba las releases publicadas en GitHub y se actualiza sola: descarga, reemplaza el ejecutable y se reinicia conservando tus perfiles y datos.</p>
+        </div>
+        <div class="tech-chips">${modeChip}<span class="chip">Versión ${esc(cur)}</span></div>
+      </div>
+      <div class="update-status ${tone}">
+        <span class="update-dot" aria-hidden="true"></span>
+        <div class="update-status-copy"><b>${headline}</b><span>${esc(detail)}</span></div>
+      </div>
+      ${notes}
+      <div class="actions-row">${actions}</div>
+      <div class="settings-divider"></div>
+      ${toggleRow('auto_check_updates', 'Buscar actualizaciones automáticamente', 'Comprueba GitHub Releases al abrir Vela. Es la única conexión de red propia de Vela (api.github.com / github.com); no envía datos tuyos ni telemetría.')}
+    </section>`;
+  }
+
   function settingsPanelHtml() {
     const s = state.settings;
     const themes = [['dark', 'Oscuro', 'moon'], ['light', 'Claro', 'sun'], ['system', 'Sistema', 'monitor']];
@@ -1052,6 +1114,8 @@
           <button class="btn primary" type="button" data-action="open-panel" data-panel="import">${icon('download')} Importar de otro navegador</button>
         </div>
       </section>
+
+      ${updaterCardHtml()}
 
       <section class="setting-card wide">
         <div class="about-card">
@@ -1168,6 +1232,7 @@
       ${item('menu-toggle-reader', 'reader', active && active.reader ? 'Salir del modo lectura' : 'Modo lectura', '', canRead ? '' : 'disabled')}
       ${pitem('shield', 'Escudo de Vela', 'shield')}
       <div class="menu-sep"></div>
+      ${state.update && (state.update.status === 'available' || state.update.status === 'ready') ? `<button class="menu-item update-menu-item" type="button" data-action="open-panel" data-panel="settings" data-section="updates"><span class="update-menu-dot" aria-hidden="true"></span>${icon('download')}<span class="menu-label">${state.update.status === 'ready' ? `Reiniciar e instalar Vela ${esc(state.update.latestVersion)}` : `Actualización ${esc(state.update.latestVersion)} disponible`}</span><span class="menu-shortcut">${state.update.status === 'ready' ? 'Lista' : 'Nueva'}</span></button><div class="menu-sep"></div>` : ''}
       ${state.private ? '' : pitem('users', 'Perfiles', 'profiles')}
       ${state.private ? '' : pitem('download', 'Importar datos de otro navegador', 'import')}
       ${pitem('settings', 'Ajustes', 'settings', 'Ctrl ,')}
@@ -1785,6 +1850,9 @@
         break;
 
       // Descargas y ajustes
+      case 'check-updates': ipc({ cmd: 'check_updates' }); break;
+      case 'download-update': ipc({ cmd: 'download_update' }); break;
+      case 'apply-update': ipc({ cmd: 'apply_update' }); break;
       case 'choose-download-dir': ipc({ cmd: 'choose_download_dir' }); break;
       case 'reset-download-dir': ipc({ cmd: 'reset_download_dir' }); break;
       case 'reset-settings':
@@ -2213,6 +2281,7 @@
   function onInit(payload) {
     Object.assign(state, payload || {});
     state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
+    state.update = Object.assign({}, DEFAULT_UPDATE, state.update || {});
     state.profiles = Array.isArray(state.profiles) ? state.profiles : [];
     state.profiles = state.profiles.length ? state.profiles : [{ id: 'default', name: 'Principal', color: 'amber', emoji: '✦' }];
     state.history = Array.isArray(payload && payload.history) ? payload.history : [];
@@ -2236,6 +2305,7 @@
     const history = state.history;
     Object.assign(state, next);
     state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
+    state.update = Object.assign({}, DEFAULT_UPDATE, state.update || {});
     state.profiles = Array.isArray(state.profiles) ? state.profiles : [];
     state.history = history;
     applyTheme();

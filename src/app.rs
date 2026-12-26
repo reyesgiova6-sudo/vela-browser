@@ -27,6 +27,9 @@ use crate::urls::{
     self, clean_url, engine_by_id, extract_filename, host_of, is_site_exception, is_web_url,
     parse_omnibox, title_from_url, ENGINES,
 };
+use crate::updater::{
+    self, DownloadResult, ReleaseCheck, ReleaseInfo, UpdateArtifact, UpdateState,
+};
 
 pub const HEADER_H: f64 = 86.0;
 pub const FIND_H: f64 = 46.0;
@@ -75,6 +78,8 @@ pub enum AppEvent {
         tab_id: u64,
         url: String,
     },
+    UpdateChecked(ReleaseCheck),
+    UpdateDownloaded(DownloadResult),
 }
 
 pub struct Tab {
@@ -131,6 +136,11 @@ pub struct App {
     pub profiles: Vec<Profile>,
     pub profile_id: String,
     pub download_dir: Arc<Mutex<PathBuf>>,
+    pub update: UpdateState,
+    pub update_release: Option<ReleaseInfo>,
+    pub update_artifact: Option<UpdateArtifact>,
+    pub update_manual_check: bool,
+    pub update_auto_prompted: bool,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub downloads: Vec<DownloadItem>,
@@ -212,6 +222,9 @@ impl App {
         initial_urls: Vec<String>,
     ) -> Result<Self, String> {
         let storage = Storage::open(private, profile.as_deref());
+        if !private {
+            updater::cleanup_stale();
+        }
         let settings = if private {
             Settings::default()
         } else {
@@ -334,6 +347,11 @@ impl App {
             profiles,
             profile_id,
             download_dir,
+            update: UpdateState::default(),
+            update_release: None,
+            update_artifact: None,
+            update_manual_check: false,
+            update_auto_prompted: false,
             bookmarks,
             history,
             downloads,
@@ -762,6 +780,7 @@ impl App {
             "activeProfileId": &self.profile_id,
             "canManageProfiles": !self.private,
             "downloadDirEffective": download_dir_effective,
+            "update": &self.update,
             "bookmarks": &self.bookmarks,
             "downloads": downloads,
             "topSites": top,
@@ -1577,6 +1596,180 @@ impl App {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Actualizador (GitHub Releases)
+    // -----------------------------------------------------------------------
+
+    fn spawn_update_check(&mut self, manual: bool) {
+        if self.private {
+            if manual {
+                self.toast("Las ventanas privadas no buscan actualizaciones.", "info");
+            }
+            return;
+        }
+        if matches!(self.update.status.as_str(), "checking" | "downloading" | "applying") {
+            return;
+        }
+        if !manual && !self.settings.auto_check_updates {
+            return;
+        }
+        self.update.status = "checking".into();
+        self.update.error.clear();
+        self.update_manual_check = manual;
+        self.push_state();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = updater::check();
+            let _ = proxy.send_event(AppEvent::UpdateChecked(result));
+        });
+    }
+
+    fn handle_update_checked(&mut self, result: ReleaseCheck) {
+        let manual = self.update_manual_check;
+        self.update_manual_check = false;
+        match result {
+            ReleaseCheck::Available(info) => {
+                let dll_mode = self.update.mode == "dll";
+                self.update.status = "available".into();
+                self.update.latest_version = info.version.clone();
+                self.update.notes = info.notes.clone();
+                self.update.published_at = info.published_at.clone();
+                self.update.html_url = info.html_url.clone();
+                self.update.error.clear();
+                if dll_mode {
+                    self.update.asset_name = if info.dll_url.is_some() { "vela.dll".into() } else { "Vela-windows-x64.zip".into() };
+                    self.update.asset_size = if info.dll_url.is_some() { info.dll_size } else { info.zip_size };
+                    self.update.can_self_update = info.dll_url.is_some();
+                } else {
+                    self.update.asset_name = "Vela-windows-x64.zip".into();
+                    self.update.asset_size = info.zip_size;
+                    self.update.can_self_update = info.zip_url.is_some();
+                }
+                let version = info.version.clone();
+                self.update_release = Some(info);
+                self.update_artifact = None;
+                if manual || !self.update_auto_prompted {
+                    self.update_auto_prompted = true;
+                    self.toast(
+                        &format!("Vela {version} está disponible. Ajustes → Actualizaciones para instalarla."),
+                        "info",
+                    );
+                }
+            }
+            ReleaseCheck::UpToDate { latest } => {
+                self.update.status = "uptodate".into();
+                self.update.latest_version = latest;
+                self.update.error.clear();
+                self.update_release = None;
+                self.update_artifact = None;
+                if manual {
+                    self.toast("Vela está actualizado. No hay versiones nuevas.", "success");
+                }
+            }
+            ReleaseCheck::Error(err) => {
+                self.update.status = "error".into();
+                self.update.error = err.clone();
+                if manual {
+                    self.toast(&format!("No se pudo comprobar la actualización: {err}"), "error");
+                }
+            }
+        }
+        self.push_state();
+    }
+
+    fn spawn_update_download(&mut self) {
+        if self.private || self.update.status == "downloading" || self.update.status == "applying" {
+            return;
+        }
+        let Some(info) = self.update_release.clone() else {
+            self.toast("Primero busca actualizaciones.", "info");
+            return;
+        };
+        if !self.update.can_self_update {
+            self.toast("Esta release no publica el archivo necesario para actualizar automáticamente.", "warn");
+            return;
+        }
+        self.update.status = "downloading".into();
+        self.update.error.clear();
+        self.update_artifact = None;
+        self.push_state();
+        let proxy = self.proxy.clone();
+        let dll_mode = self.update.mode == "dll";
+        std::thread::spawn(move || {
+            let result = updater::download(&info, dll_mode);
+            let _ = proxy.send_event(AppEvent::UpdateDownloaded(result));
+        });
+    }
+
+    fn handle_update_downloaded(&mut self, result: DownloadResult) {
+        match result {
+            DownloadResult::Ready(artifact) => {
+                self.update.status = "ready".into();
+                self.update.error.clear();
+                self.update.asset_name = if artifact.kind == "dll" { "vela.dll".into() } else { "Vela-windows-x64.zip".into() };
+                self.update.asset_size = artifact.size;
+                self.update_artifact = Some(artifact);
+                self.toast("Actualización descargada. Pulsa «Reiniciar e instalar».", "success");
+            }
+            DownloadResult::Error(err) => {
+                self.update.status = if self.update_release.is_some() { "available".into() } else { "error".into() };
+                self.update.error = err.clone();
+                self.toast(&format!("No se pudo descargar la actualización: {err}"), "error");
+            }
+        }
+        self.push_state();
+    }
+
+    fn apply_update(&mut self) {
+        if self.private || self.update.status != "ready" {
+            return;
+        }
+        let Some(artifact) = self.update_artifact.clone() else {
+            self.toast("No hay ninguna actualización descargada.", "info");
+            return;
+        };
+        self.update.status = "applying".into();
+        self.update.error.clear();
+        self.push_state();
+        match updater::apply(&artifact) {
+            Ok(_old_backup) => {
+                let restart = if artifact.kind == "dll" {
+                    let args = vec!["--profile".to_string(), self.profile_id.clone()];
+                    self.spawn_vela(&args)
+                } else {
+                    std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| {
+                            Command::new(exe)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        })
+                };
+                match restart {
+                    Ok(_) => {
+                        self.quitting = true;
+                    }
+                    Err(err) => {
+                        self.update.status = "ready".into();
+                        self.update.error = format!("No se pudo reiniciar automáticamente: {err}");
+                        self.toast("Actualización aplicada, pero reinicia Vela manualmente.", "warn");
+                        self.push_state();
+                    }
+                }
+            }
+            Err(err) => {
+                self.update.status = "ready".into();
+                self.update.error = err.clone();
+                self.toast(&format!("No se pudo aplicar la actualización: {err}"), "error");
+                self.push_state();
+            }
+        }
+    }
+
     fn open_external(&self, url: &str) {
         let trimmed = url.trim();
         if trimmed.is_empty() {
@@ -1651,6 +1844,7 @@ impl App {
                 "suggest_bookmarks",
                 "suggest_history",
                 "suggest_sites",
+                "auto_check_updates",
             ] {
                 if let Some(v) = obj.get(key).and_then(Value::as_bool) {
                     match key {
@@ -1666,6 +1860,7 @@ impl App {
                         "suggest_bookmarks" => self.settings.suggest_bookmarks = v,
                         "suggest_history" => self.settings.suggest_history = v,
                         "suggest_sites" => self.settings.suggest_sites = v,
+                        "auto_check_updates" => self.settings.auto_check_updates = v,
                         _ => {}
                     }
                 }
@@ -1859,6 +2054,8 @@ impl App {
                     self.push_state();
                 }
             }
+            AppEvent::UpdateChecked(result) => self.handle_update_checked(result),
+            AppEvent::UpdateDownloaded(result) => self.handle_update_downloaded(result),
         }
     }
 
@@ -2154,6 +2351,9 @@ impl App {
                 self.chrome_ready = true;
                 self.relayout(window, true);
                 self.send_init();
+                if !self.private && self.settings.auto_check_updates && self.update.status == "idle" {
+                    self.spawn_update_check(false);
+                }
             }
             "navigate" => {
                 let text = value.get("text").and_then(Value::as_str).unwrap_or("");
@@ -2329,6 +2529,9 @@ impl App {
                 }
             }
             "reset_settings" => self.reset_settings(window),
+            "check_updates" => self.spawn_update_check(true),
+            "download_update" => self.spawn_update_download(),
+            "apply_update" => self.apply_update(),
             "choose_download_dir" => self.choose_download_dir(),
             "reset_download_dir" => self.reset_download_dir(),
             "get_import_sources" => self.send_import_sources(),

@@ -1314,6 +1314,9 @@ kbd {
 .menu-item.danger .icon { color: var(--danger); }
 .menu-item.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .menu-item.disabled { opacity: .34; pointer-events: none; }
+.update-menu-item { color: var(--accent-2); }
+.update-menu-item .icon { color: var(--accent-2); }
+.update-menu-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 9px var(--accent); margin-right: -3px; }
 .menu-sep { height: 1px; margin: 6px 8px; background: var(--line); }
 
 /* Atajos */
@@ -1585,6 +1588,41 @@ html[data-theme='light'] .modal-backdrop { background: rgba(40, 30, 15, .32); }
 .settings-divider { height: 1px; margin: 12px 0; background: var(--line); }
 .settings-footer-note { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 11px; color: var(--faint); }
 .settings-footer-note .icon { width: 14px; height: 14px; color: var(--accent-2); }
+
+.update-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.update-top > div:first-child { flex: 1; min-width: 220px; }
+.update-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.update-dot { flex: none; width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 3px color-mix(in srgb, var(--faint) 22%, transparent); }
+.update-status.busy .update-dot { background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 22%, transparent); animation: pulseDot 1.1s ease-in-out infinite; }
+.update-status.available .update-dot, .update-status.ready .update-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.update-status.ok .update-dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+.update-status.error .update-dot { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent); }
+@keyframes pulseDot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.82); } }
+.update-status-copy { min-width: 0; }
+.update-status-copy b { display: block; font-size: 13px; font-weight: 630; color: var(--ink); }
+.update-status-copy span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.update-notes {
+  margin-top: 10px;
+  padding: 12px 14px;
+  max-height: 190px;
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+  white-space: pre-line;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  user-select: text;
+}
 
 /* Nueva pestaña minimalista */
 html[data-newtab='minimal'] .newtab-hero { margin-top: clamp(24px, 4.5vh, 46px); }
