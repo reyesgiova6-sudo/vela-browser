@@ -1,0 +1,79 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!--
+    Instalador MSI de Vela (por usuario, sin permisos de administrador).
+    Instala Vela.exe en %LOCALAPPDATA%\Programs\Vela y crea accesos directos
+    en el menú Inicio y el escritorio. No toca los datos del usuario
+    (%LOCALAPPDATA%\Vela) ni al desinstalar.
+    Versión: se pasa con `wix build -d Version=0.2.0`.
+    Las rutas (dist\Vela.exe, assets\icon.ico) son relativas a la raíz del repo.
+  -->
+  <Package Name="Vela"
+           Manufacturer="Vela"
+           Version="$(var.Version)"
+           UpgradeCode="490D4FF0-8061-4BF2-9C7A-920F8B872C22"
+           Scope="perUser"
+           Language="1033"
+           Codepage="1252"
+           InstallerVersion="500">
+    <SummaryInformation Description="Vela - navegador minimalista y privado para Windows"
+                        Manufacturer="Vela" />
+    <MajorUpgrade DowngradeErrorMessage="Ya hay una versión más reciente de Vela instalada."
+                  AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPCOMMENTS" Value="Navegador minimalista y privado para Windows. Sin anuncios, rastreadores ni telemetría." />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/reyesgiova6-sudo/vela-browser" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/reyesgiova6-sudo/vela-browser/releases/latest" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="VelaIcon" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <Icon Id="VelaIcon" SourceFile="assets\icon.ico" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Vela" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="VelaMenuFolder" Name="Vela" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="Vela" Description="Navegador Vela" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppComponents">
+      <Component Id="VelaExeComponent" Directory="INSTALLFOLDER" Guid="4872B87E-29B4-42D2-B7F0-6D79B6B0C28C">
+        <File Id="VelaExe" Source="dist\Vela.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Directory="VelaMenuFolder"
+                    Name="Vela"
+                    Description="Vela - navegador minimalista y privado"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="VelaIcon"
+                    Advertise="no" />
+        </File>
+      </Component>
+      <Component Id="StartMenuFolderComponent" Directory="VelaMenuFolder" Guid="56428B64-004A-4F3F-9D62-9A69E4E5D14C">
+        <RemoveFolder Id="RemoveVelaMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Vela" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="22C4C2C4-7339-45E6-B5B2-E819D7528F05">
+      <Shortcut Id="DesktopShortcut"
+                Name="Vela"
+                Description="Vela - navegador minimalista y privado"
+                Target="[INSTALLFOLDER]Vela.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="VelaIcon" />
+      <RegistryValue Root="HKCU" Key="Software\Vela" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>
+

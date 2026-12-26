@@ -35,6 +35,18 @@ jobs:
           if (Test-Path target/release/vela.dll) { Copy-Item target/release/vela.dll dist/vela.dll }
           Compress-Archive -Path dist/Vela.exe -DestinationPath dist/Vela-windows-x64.zip -Force
 
+      - name: Instalar WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2 --add-source https://api.nuget.org/v3/index.json
+
+      - name: Crear instalador MSI
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          & "$env:RUNNER_TEMP\wix\wix.exe" build installer\Vela.wxs -arch x64 -d Version=$version -o dist\Vela-windows-x64.msi
+          Get-Item dist\Vela-windows-x64.msi | Select-Object Name, Length
+
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
@@ -47,5 +59,6 @@ jobs:
         with:
           files: |
             dist/Vela-windows-x64.zip
+            dist/Vela-windows-x64.msi
             dist/vela.dll
           generate_release_notes: true

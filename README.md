@@ -48,7 +48,7 @@ Vela nace de una idea sencilla: un navegador debería estar de tu lado y apartar
 
 ## Instalación
 
-### Opción 1: descargar el ejecutable
+### Opción 1: descargar el ejecutable portable
 
 1. Descarga **`Vela-windows-x64.zip`** desde la pestaña [Releases](https://github.com/reyesgiova6-sudo/vela-browser/releases/latest) o desde el artefacto de [Actions](https://github.com/reyesgiova6-sudo/vela-browser/actions).
 2. Descomprime el ZIP y ejecuta **`Vela.exe`**.
@@ -56,7 +56,24 @@ Vela nace de una idea sencilla: un navegador debería estar de tu lado y apartar
 
 > El ejecutable no está firmado con un certificado de código. Windows SmartScreen podría mostrar un aviso la primera vez («Más información» → «Ejecutar de todas formas»). El código es abierto y puedes compilarlo tú mismo con las instrucciones de abajo.
 
-### Opción 2: compilarlo tú mismo
+### Opción 2: instalador MSI (recomendada para uso diario)
+
+Descarga **`Vela-windows-x64.msi`** de la misma Release y ábrelo con doble clic (o `msiexec /i Vela-windows-x64.msi`).
+
+- Instalación **por usuario**, sin permisos de administrador: copia `Vela.exe` en `%LOCALAPPDATA%\Programs\Vela` y crea accesos directos en **Inicio → Vela** y en el **Escritorio** (con el icono de Vela).
+- Aparece en **Configuración → Aplicaciones → Aplicaciones instaladas** como *Vela*, con su versión, para reparar o desinstalar.
+- **No toca tus datos**: perfiles, historial, favoritos y ajustes viven en `%LOCALAPPDATA%\Vela` y se conservan al desinstalar o reinstalar.
+- El **actualizador integrado sigue funcionando** en la instalación MSI: la carpeta `%LOCALAPPDATA%\Programs\Vela` es escribible por el usuario, así que Vela descarga, reemplaza su ejecutable y se reinicia conservando todo.
+- ⚠️ El MSI **tampoco está firmado**; SmartScreen o Smart App Control pueden avisar o bloquearlo igual que al ejecutable portable.
+
+El MSI se genera en cada build con [WiX Toolset](https://wixtoolset.org/) a partir de `installer/Vela.wxs`. Para generarlo tú mismo:
+
+```powershell
+dotnet tool install --tool-path .wix wix --version 5.0.2
+.\.wix\wix.exe build installer\Vela.wxs -arch x64 -d Version=0.2.0 -o dist\Vela-windows-x64.msi
+```
+
+### Opción 3: compilarlo tú mismo
 
 Requisitos: Windows 10/11, [Rust](https://rustup.rs/) estable (MSVC) y WebView2 Runtime.
 
@@ -81,8 +98,9 @@ Compress-Archive -Path dist\Vela.exe -DestinationPath dist\Vela-windows-x64.zip 
 Vela incluye un actualizador propio. Al abrirse consulta la última Release de GitHub y, si hay una versión más nueva, muestra el aviso en **Ajustes → Actualizaciones** (y en el menú). Al pulsar **Descargar e instalar** baja el ZIP (o `vela.dll` si usas el lanzador local), lo verifica, reemplaza el archivo y reinicia Vela conservando todos tus perfiles y datos. Puedes desactivar la comprobación automática en esa misma tarjeta.
 
 - La descarga usa el `curl.exe` firmado que incluye Windows 10/11 y HTTPS contra `github.com`; no hay servidores propios ni telemetría.
-- Cada Release publica `Vela-windows-x64.zip` y `vela.dll` como assets.
-- Si Vela está en una carpeta protegida, el reemplazo puede necesitar permisos de administrador.
+- Cada Release publica `Vela-windows-x64.zip`, `Vela-windows-x64.msi` y `vela.dll` como assets.
+- Si Vela está en una carpeta protegida (por ejemplo `Program Files`), el reemplazo puede necesitar permisos de administrador; la instalación MSI usa `%LOCALAPPDATA%\Programs\Vela`, que no está protegida.
+- Si instalaste con MSI, el actualizador reemplaza `Vela.exe` dentro de `%LOCALAPPDATA%\Programs\Vela` y sigue funcionando igual. Para desinstalar o reparar, usa **Configuración → Aplicaciones** o el nuevo MSI de una versión posterior.
 
 ### Uso desde la terminal
 
@@ -246,6 +264,7 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 | `data/blocklist.txt` | 91 972 dominios de anuncios/rastreadores/malware (derivada de StevenBlack/hosts). |
 | `ui/fonts/` | Inter, Instrument Serif y JetBrains Mono (OFL), empaquetadas. |
 | `assets/icon.*` | Icono de Vela generado con `scripts/make_icon.py`. |
+| `installer/Vela.wxs` | Definición del instalador MSI (WiX Toolset 5): instalación por usuario en `%LOCALAPPDATA%\Programs\Vela`, accesos directos en Inicio y Escritorio, desinstalación limpia sin tocar los datos. |
 
 ### Cómo se hablan Rust y la interfaz
 
