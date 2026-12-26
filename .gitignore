@@ -6,3 +6,7 @@ hello_gnu_test.exe
 
 # Config local de compilación (no se publica)
 .cargo/
+
+# Lanzador local para equipos con Smart App Control (no se publica)
+/local/
+/Vela-local.lnk
