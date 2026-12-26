@@ -330,7 +330,7 @@ impl App {
         };
 
         let mut context = WebContext::new(Some(storage.profile_dir()));
-        let bg_file = storage.profile_dir().join("newtab-bg.img");
+        let bg_file = storage.root_dir().join("newtab-bg.img");
 
         // --- WebView de la interfaz (chrome) -------------------------------
         let chrome_proxy = proxy.clone();
@@ -2000,7 +2000,7 @@ impl App {
     }
 
     fn bg_file_path(&self) -> PathBuf {
-        self.storage.profile_dir().join("newtab-bg.img")
+        self.storage.root_dir().join("newtab-bg.img")
     }
 
     /// Elige una imagen local como fondo de la nueva pestaña y la copia al

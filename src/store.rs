@@ -445,6 +445,11 @@ impl Storage {
         p
     }
 
+    /// Carpeta raíz del perfil (settings.json, bookmarks.json, fondo propio…).
+    pub fn root_dir(&self) -> PathBuf {
+        self.root.clone()
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
