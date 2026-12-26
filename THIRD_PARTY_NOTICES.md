@@ -19,6 +19,11 @@ Las licencias completas viajan en los metadatos de cada crate y se pueden consul
 | `open` | Abrir URLs y carpetas con Windows | MIT |
 | `getrandom` | Token aleatorio de IPC | MIT OR Apache-2.0 |
 | `winresource` (build) | Icono y metadatos del ejecutable | MIT |
+| `zip` / `flate2` | Lectura del ZIP de las actualizaciones | MIT / MIT OR Apache-2.0 |
+| `rusqlite` (SQLite embebido) | Lectura local del historial de otros navegadores | MIT (SQLite: dominio público) |
+| `rfd` | Diálogos nativos de archivo y carpeta | MIT |
+
+La descarga de actualizaciones usa el `curl.exe` firmado que incluye Windows 10/11; no se enlaza ninguna biblioteca TLS adicional.
 
 ## Lista de bloqueo
 

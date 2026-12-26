@@ -1733,23 +1733,10 @@ impl App {
         self.push_state();
         match updater::apply(&artifact) {
             Ok(_old_backup) => {
-                let restart = if artifact.kind == "dll" {
-                    let args = vec!["--profile".to_string(), self.profile_id.clone()];
-                    self.spawn_vela(&args)
-                } else {
-                    std::env::current_exe()
-                        .map_err(|e| e.to_string())
-                        .and_then(|exe| {
-                            Command::new(exe)
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn()
-                                .map(|_| ())
-                                .map_err(|e| e.to_string())
-                        })
-                };
-                match restart {
+                // En .exe relanza el nuevo Vela.exe; en lanzador local relanza el host
+                // con VELA_HOST_SCRIPT. Ambos conservan el perfil activo.
+                let args = vec!["--profile".to_string(), self.profile_id.clone()];
+                match self.spawn_vela(&args) {
                     Ok(_) => {
                         self.quitting = true;
                     }

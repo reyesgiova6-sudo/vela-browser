@@ -76,6 +76,14 @@ Copy-Item target\release\vela.exe dist\Vela.exe
 Compress-Archive -Path dist\Vela.exe -DestinationPath dist\Vela-windows-x64.zip -Force
 ```
 
+### Actualizaciones automáticas
+
+Vela incluye un actualizador propio. Al abrirse consulta la última Release de GitHub y, si hay una versión más nueva, muestra el aviso en **Ajustes → Actualizaciones** (y en el menú). Al pulsar **Descargar e instalar** baja el ZIP (o `vela.dll` si usas el lanzador local), lo verifica, reemplaza el archivo y reinicia Vela conservando todos tus perfiles y datos. Puedes desactivar la comprobación automática en esa misma tarjeta.
+
+- La descarga usa el `curl.exe` firmado que incluye Windows 10/11 y HTTPS contra `github.com`; no hay servidores propios ni telemetría.
+- Cada Release publica `Vela-windows-x64.zip` y `vela.dll` como assets.
+- Si Vela está en una carpeta protegida, el reemplazo puede necesitar permisos de administrador.
+
 ### Uso desde la terminal
 
 ```powershell
@@ -229,7 +237,7 @@ Los atajos funcionan tanto con el foco en la interfaz (nueva pestaña, paneles) 
 | `src/privacy.rs` | Lista de bloqueo embebida, handler de red WebView2, cabeceras DNT/GPC, prevención de rastreo y borrado de datos. |
 | `src/store.rs` | Modelos y persistencia JSON atómica: perfiles, ajustes, favoritos, historial, descargas, sesión, estadísticas, top sites y migración desde 0.1. |
 | `src/import.rs` | Importador local: Chrome/Edge/Brave/Chromium/Vivaldi/Opera (`Bookmarks` JSON + `History` SQLite), Firefox (`places.sqlite`) y archivos HTML de favoritos. Lee copias temporales y no modifica el origen. |
-| `src/updater.rs` | Actualizador GitHub Releases: consulta `releases/latest`, compara versiones, descarga y extrae `Vela.exe` del ZIP o descarga `vela.dll`, y aplica el reemplazo con respaldo `.old`. |
+| `src/updater.rs` | Actualizador GitHub Releases: consulta `releases/latest`, compara versiones, descarga con el `curl.exe` de Windows y extrae `Vela.exe` del ZIP o descarga `vela.dll`, y aplica el reemplazo con respaldo `.old`. |
 | `src/urls.rs` | Parseo de la barra de direcciones, motores, bangs, limpieza de parámetros, utilidades de dominio y nombre de archivo. |
 | `src/scripts.rs` | Sirve los assets embebidos por el protocolo `vela://` con CSP y genera los scripts de contenido. |
 | `scripts/content_init.js` | Se inyecta en cada página: atajos, enlaces, favicon/meta, navegaciones SPA, búsqueda en página, cosmética del escudo. |
