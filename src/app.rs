@@ -1938,12 +1938,21 @@ fn schedule_private_cleanup(root: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let path = root.to_string_lossy().replace('"', "");
+    let path = root.to_string_lossy().replace('\'', "''");
+    // Espera a que el proceso y sus WebView2 terminen, y reintenta el borrado.
+    // (No usamos `timeout`: falla si la entrada está redirigida).
     let script = format!(
-        "timeout /t 2 /nobreak >nul & rmdir /s /q \"{path}\""
+        "Start-Sleep -Seconds 2; for ($i = 0; $i -lt 10; $i++) {{ if (-not (Test-Path -LiteralPath '{path}')) {{ break }}; Remove-Item -LiteralPath '{path}' -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400 }}"
     );
-    let _ = Command::new("cmd.exe")
-        .args(["/C", &script])
+    let _ = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

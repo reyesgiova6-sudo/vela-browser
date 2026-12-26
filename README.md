@@ -284,7 +284,7 @@ python -m http.server 8765 --directory ui
 # Abre http://127.0.0.1:8765/preview.html?view=newtab
 ```
 
-Prueba `view=newtab`, `page`, `omnibox`, `commands`, `history`, `bookmarks`, `downloads`, `settings`, `shield`, `menu`, `shortcuts`, `about`, `find`, `private`; añade `&theme=light` o `&accent=mint`. `ui/preview.html` y `ui/mock.js` son solo para desarrollo y no se sirven en el ejecutable real (el protocolo `vela://` solo whitelistea los assets de producción).
+Prueba `view=newtab`, `page`, `omnibox`, `commands`, `history`, `bookmarks`, `downloads`, `settings`, `shield`, `menu`, `shortcuts`, `about`, `find`, `private`; añade `&theme=light` o `&accent=mint`. `ui/preview.html` y `ui/mock.js` son solo para desarrollo y no se sirven en el ejecutable real (el protocolo `vela://` solo whitelistea los assets de producción). `ui/test-page.html` es una página local de pruebas con rastreadores simulados y un artículo largo: sirve para comprobar el escudo, el modo lectura y la búsqueda en página.
 
 ### Estructura del proyecto
 
