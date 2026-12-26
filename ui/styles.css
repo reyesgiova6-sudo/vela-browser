@@ -1579,7 +1579,7 @@ html[data-theme='light'] .modal-backdrop { background: rgba(40, 30, 15, .32); }
 .subhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 4px; }
 .subhead:first-child { margin-top: 0; }
 .subhead h4 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--ink-2); letter-spacing: -.005em; }
-.toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.toggle-grid { display: grid; grid-template-columns: 1fr; gap: 0 20px; }
 .toggle-grid .toggle-row { border-top: 0; padding: 9px 0; }
 .mini-note { margin: 8px 0 0; font-size: 11px; line-height: 1.55; color: var(--faint); }
 .settings-divider { height: 1px; margin: 12px 0; background: var(--line); }

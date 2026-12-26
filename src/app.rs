@@ -2338,6 +2338,13 @@ impl App {
                 }
             }
             "choose_import_file" => self.choose_import_file(),
+            "import_html_path" => {
+                if let Some(path) = value.get("path").and_then(Value::as_str) {
+                    if !path.trim().is_empty() {
+                        self.import_html_file(PathBuf::from(path));
+                    }
+                }
+            }
             "get_profiles" => self.push_state(),
             "create_profile" => {
                 let name = value.get("name").and_then(Value::as_str).unwrap_or("");

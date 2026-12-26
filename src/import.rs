@@ -70,6 +70,15 @@ fn roaming_app_data() -> Option<PathBuf> {
 }
 
 fn chromium_browsers() -> Vec<(&'static str, &'static str, PathBuf)> {
+    // Raíz de pruebas: permite probar la importación con datos simulados sin tocar
+    // los perfiles reales del equipo.
+    if let Some(root) = std::env::var_os("VELA_IMPORT_TEST_ROOT") {
+        let root = PathBuf::from(root);
+        return vec![
+            ("chrome", "Google Chrome", root.join("chrome").join("User Data")),
+            ("edge", "Microsoft Edge", root.join("edge").join("User Data")),
+        ];
+    }
     let mut out = Vec::new();
     if let Some(local) = local_app_data() {
         out.push(("chrome", "Google Chrome", local.join("Google").join("Chrome").join("User Data")));
@@ -86,7 +95,9 @@ fn chromium_browsers() -> Vec<(&'static str, &'static str, PathBuf)> {
 
 fn firefox_profile_dirs() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(roaming) = roaming_app_data() {
+    if let Some(test_root) = std::env::var_os("VELA_IMPORT_TEST_ROOT") {
+        roots.push(PathBuf::from(test_root).join("firefox").join("Profiles"));
+    } else if let Some(roaming) = roaming_app_data() {
         roots.push(roaming.join("Mozilla").join("Firefox").join("Profiles"));
     }
     let mut out = Vec::new();
