@@ -312,7 +312,7 @@ fn update_dir() -> PathBuf {
 }
 
 fn looks_like_pe(bytes: &[u8]) -> bool {
-    bytes.len() > 64 && &bytes[..2] == b"MZ"
+    bytes.len() >= 2 && &bytes[..2] == b"MZ"
 }
 
 /// Descarga la actualización y la deja lista en `updates/`.
