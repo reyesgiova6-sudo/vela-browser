@@ -52,6 +52,8 @@
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/><path d="M12 2v10"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
   </svg>
 
   <div id="app" data-full="true" data-view="newtab">
@@ -106,6 +108,9 @@
           </button>
           <button id="bookmarksBtn" class="icon-btn" type="button" title="Favoritos (Ctrl+B)" aria-label="Favoritos">
             <svg class="icon" aria-hidden="true"><use href="#i-bookmark"></use></svg>
+          </button>
+          <button id="profileBtn" class="profile-chip pc-amber" type="button" title="Perfiles" aria-label="Cambiar o gestionar perfiles">
+            <span id="profileEmoji">✦</span>
           </button>
           <button id="menuBtn" class="icon-btn" type="button" title="Menú de Vela" aria-label="Menú de Vela">
             <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
@@ -170,11 +175,11 @@
 
           <div class="newtab-footer">
             <div class="pulse-cards">
-              <div class="pulse" title="Anuncios y rastreadores bloqueados hoy">
+              <div class="pulse" id="ntPulseToday" title="Anuncios y rastreadores bloqueados hoy">
                 <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
                 <span><b id="ntBlockedToday">0</b> bloqueados hoy</span>
               </div>
-              <div class="pulse" title="Total acumulado en este perfil">
+              <div class="pulse" id="ntPulseTotal" title="Total acumulado en este perfil">
                 <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
                 <span><b id="ntBlockedTotal">0</b> en total</span>
               </div>

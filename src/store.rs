@@ -54,6 +54,25 @@ pub struct Settings {
     pub shield_enabled: bool,
     pub strict_tracking: bool,
     pub restore_session: bool,
+    /// Envía DNT y Sec-GPC en las peticiones web.
+    pub send_dnt: bool,
+    /// Intenta convertir http:// en https:// al navegar (modo solo HTTPS).
+    pub https_only: bool,
+    /// Muestra accesos directos en la nueva pestaña.
+    pub show_top_sites: bool,
+    /// Muestra los contadores de bloqueo en la nueva pestaña.
+    pub show_newtab_stats: bool,
+    /// "editorial" | "minimal"
+    pub newtab_style: String,
+    /// Animaciones y transiciones de la interfaz.
+    pub animations: bool,
+    /// Sugerencias del omnibox.
+    pub suggest_tabs: bool,
+    pub suggest_bookmarks: bool,
+    pub suggest_history: bool,
+    pub suggest_sites: bool,
+    /// Carpeta de descargas personalizada; vacío = carpeta Descargas del sistema.
+    pub download_dir: String,
     /// Dominios donde el usuario desactivó el escudo.
     pub shield_exceptions: Vec<String>,
 }
@@ -67,10 +86,60 @@ impl Default for Settings {
             shield_enabled: true,
             strict_tracking: true,
             restore_session: true,
+            send_dnt: true,
+            https_only: false,
+            show_top_sites: true,
+            show_newtab_stats: true,
+            newtab_style: "editorial".into(),
+            animations: true,
+            suggest_tabs: true,
+            suggest_bookmarks: true,
+            suggest_history: true,
+            suggest_sites: true,
+            download_dir: String::new(),
             shield_exceptions: Vec::new(),
         }
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    /// "amber" | "mint" | "sky" | "rose" | "violet" | "lime" | "ocean" | "slate"
+    pub color: String,
+    pub emoji: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileRegistry {
+    pub active: String,
+    pub profiles: Vec<Profile>,
+}
+
+impl Default for ProfileRegistry {
+    fn default() -> Self {
+        Self {
+            active: "default".into(),
+            profiles: vec![default_profile()],
+        }
+    }
+}
+
+pub fn default_profile() -> Profile {
+    Profile {
+        id: "default".into(),
+        name: "Principal".into(),
+        color: "amber".into(),
+        emoji: "✦".into(),
+        created_at: now_secs(),
+    }
+}
+
+pub const PROFILE_COLORS: &[&str] = &["amber", "mint", "sky", "rose", "violet", "lime", "ocean", "slate"];
+pub const PROFILE_EMOJIS: &[&str] = &["✦", "🚀", "🌙", "🌿", "🎧", "📚", "💼", "🎮", "✈️", "☕", "🔭", "🎨"];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -163,11 +232,145 @@ pub struct TopSite {
 
 pub struct Storage {
     pub root: PathBuf,
+    pub global_root: PathBuf,
+    pub profile_id: String,
     pub persistent: bool,
 }
 
+/// Directorio raíz de datos de Vela (contiene `profiles.json` y `profiles/`).
+pub fn global_data_root() -> PathBuf {
+    std::env::var("VELA_DATA_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(|| std::env::temp_dir())
+                .join("Vela")
+        })
+}
+
+fn write_json_file<T: Serialize>(path: &Path, value: &T) -> bool {
+    let tmp = path.with_extension("json.tmp");
+    let Ok(text) = serde_json::to_string(value) else {
+        return false;
+    };
+    if fs::write(&tmp, text).is_err() {
+        return false;
+    }
+    let _ = fs::remove_file(path);
+    fs::rename(&tmp, path).is_ok()
+}
+
+/// Carga el registro de perfiles; si no existe, crea el perfil predeterminado
+/// y migra los datos de la versión 0.1 (que vivían en la raíz) a `profiles/default`.
+pub fn ensure_registry_at(base: &Path) -> ProfileRegistry {
+    let _ = fs::create_dir_all(base);
+    let path = base.join("profiles.json");
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(mut reg) = serde_json::from_str::<ProfileRegistry>(&text) {
+            if reg.profiles.is_empty() {
+                reg = ProfileRegistry::default();
+            }
+            if !reg.profiles.iter().any(|p| p.id == reg.active) {
+                reg.active = reg.profiles[0].id.clone();
+            }
+            return reg;
+        }
+    }
+
+    let reg = ProfileRegistry::default();
+    let default_dir = base.join("profiles").join("default");
+    let _ = fs::create_dir_all(&default_dir);
+
+    // Migración desde 0.1: mover archivos y WebView2 de la raíz al perfil Principal.
+    for name in [
+        "settings.json",
+        "bookmarks.json",
+        "history.json",
+        "downloads.json",
+        "stats.json",
+        "session.json",
+    ] {
+        let src = base.join(name);
+        let dst = default_dir.join(name);
+        if src.exists() && !dst.exists() {
+            if fs::rename(&src, &dst).is_err() {
+                let _ = fs::copy(&src, &dst);
+                let _ = fs::remove_file(&src);
+            }
+        }
+    }
+    let old_wv = base.join("WebView2");
+    let new_wv = default_dir.join("WebView2");
+    if old_wv.exists() && !new_wv.exists() {
+        if fs::rename(&old_wv, &new_wv).is_err() {
+            copy_dir_best_effort(&old_wv, &new_wv);
+            let _ = fs::remove_dir_all(&old_wv);
+        }
+    }
+
+    let _ = write_json_file(&path, &reg);
+    reg
+}
+
+fn copy_dir_best_effort(src: &Path, dst: &Path) {
+    let _ = fs::create_dir_all(dst);
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_best_effort(&from, &to);
+        } else {
+            let _ = fs::copy(&from, &to);
+        }
+    }
+}
+
+pub fn load_registry_at(base: &Path) -> ProfileRegistry {
+    ensure_registry_at(base)
+}
+
+pub fn save_registry_at(base: &Path, reg: &ProfileRegistry) -> bool {
+    let _ = fs::create_dir_all(base);
+    write_json_file(&base.join("profiles.json"), reg)
+}
+
+pub fn profile_slug(base: &Path, name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        } else if (ch.is_whitespace() || ch == '-' || ch == '_') && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    let base_slug = if slug.is_empty() { "perfil".to_string() } else { slug.chars().take(24).collect() };
+    let mut candidate = base_slug.clone();
+    let mut i = 2;
+    while base.join("profiles").join(&candidate).exists() {
+        candidate = format!("{base_slug}-{i}");
+        i += 1;
+    }
+    candidate
+}
+
+pub fn resolve_download_dir(settings: &Settings) -> PathBuf {
+    let custom = settings.download_dir.trim();
+    if custom.is_empty() {
+        downloads_dir()
+    } else {
+        PathBuf::from(custom)
+    }
+}
+
 impl Storage {
-    pub fn open(private: bool) -> Self {
+    pub fn open(private: bool, requested_profile: Option<&str>) -> Self {
         if private {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -179,27 +382,39 @@ impl Storage {
                 nanos
             ));
             let _ = fs::create_dir_all(&root);
-            Self {
-                root,
+            return Self {
+                root: root.clone(),
+                global_root: root,
+                profile_id: "private".into(),
                 persistent: false,
-            }
-        } else {
-            // Permite aislar el perfil en desarrollo, pruebas o uso portable.
-            let base = std::env::var("VELA_DATA_DIR")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    dirs::data_local_dir()
-                        .unwrap_or_else(|| std::env::temp_dir())
-                        .join("Vela")
-                });
-            let _ = fs::create_dir_all(&base);
-            Self {
-                root: base,
-                persistent: true,
-            }
+            };
+        }
+
+        // Permite aislar todos los perfiles en desarrollo, pruebas o uso portable.
+        let base = global_data_root();
+        let _ = fs::create_dir_all(&base);
+        let mut registry = ensure_registry_at(&base);
+        let chosen = requested_profile
+            .map(|s| s.trim().to_string())
+            .filter(|id| !id.is_empty() && registry.profiles.iter().any(|p| p.id == *id))
+            .unwrap_or_else(|| {
+                if registry.profiles.iter().any(|p| p.id == registry.active) {
+                    registry.active.clone()
+                } else {
+                    registry.profiles[0].id.clone()
+                }
+            });
+        if registry.active != chosen {
+            registry.active = chosen.clone();
+            let _ = save_registry_at(&base, &registry);
+        }
+        let root = base.join("profiles").join(&chosen);
+        let _ = fs::create_dir_all(&root);
+        Self {
+            root,
+            global_root: base,
+            profile_id: chosen,
+            persistent: true,
         }
     }
 

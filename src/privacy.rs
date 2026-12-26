@@ -52,14 +52,39 @@ pub fn is_tracker_host(host: &str) -> bool {
 /// Estado global compartido con los handlers de red.
 pub struct GlobalPrivacy {
     pub enabled: AtomicBool,
+    /// Enviar cabeceras DNT / Sec-GPC.
+    pub send_dnt: AtomicBool,
+    /// Modo solo HTTPS: los handlers de navegación suben http:// a https://.
+    pub https_only: AtomicBool,
 }
 
 impl GlobalPrivacy {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, send_dnt: bool, https_only: bool) -> Self {
         Self {
             enabled: AtomicBool::new(enabled),
+            send_dnt: AtomicBool::new(send_dnt),
+            https_only: AtomicBool::new(https_only),
         }
     }
+}
+
+/// ¿Se puede subir esta URL http:// a https://? (no para localhost ni IPs locales)
+pub fn is_upgradable_http(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || host.starts_with('[')
+    {
+        return None;
+    }
+    let mut upgraded = raw.to_string();
+    upgraded.replace_range(..7, "https://");
+    Some(upgraded)
 }
 
 /// Estado de privacidad de una pestaña, compartido con su handler de red.
@@ -164,15 +189,17 @@ pub fn attach_blocker(
                 }
 
                 // Señales de privacidad estándar (DNT / Global Privacy Control).
-                if let Ok(headers) = request.Headers() {
-                    let _ = headers.SetHeader(
-                        PCWSTR(HSTRING::from("DNT").as_ptr()),
-                        PCWSTR(HSTRING::from("1").as_ptr()),
-                    );
-                    let _ = headers.SetHeader(
-                        PCWSTR(HSTRING::from("Sec-GPC").as_ptr()),
-                        PCWSTR(HSTRING::from("1").as_ptr()),
-                    );
+                if global.send_dnt.load(Ordering::Relaxed) {
+                    if let Ok(headers) = request.Headers() {
+                        let _ = headers.SetHeader(
+                            PCWSTR(HSTRING::from("DNT").as_ptr()),
+                            PCWSTR(HSTRING::from("1").as_ptr()),
+                        );
+                        let _ = headers.SetHeader(
+                            PCWSTR(HSTRING::from("Sec-GPC").as_ptr()),
+                            PCWSTR(HSTRING::from("1").as_ptr()),
+                        );
+                    }
                 }
 
                 if !global.enabled.load(Ordering::Relaxed)

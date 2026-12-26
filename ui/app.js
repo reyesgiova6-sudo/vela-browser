@@ -39,13 +39,24 @@
   // ---------------------------------------------------------------------------
   // Estado
   // ---------------------------------------------------------------------------
+  const PROFILE_COLORS = ['amber', 'mint', 'sky', 'rose', 'violet', 'lime', 'ocean', 'slate'];
+  const PROFILE_EMOJIS = ['✦', '🚀', '🌙', '🌿', '🎧', '📚', '💼', '🎮', '✈️', '☕', '🔭', '🎨'];
+  const BROWSER_LETTER = { chrome: 'G', edge: 'E', brave: 'B', chromium: 'C', vivaldi: 'V', opera: 'O', firefox: 'F', html: 'H' };
+
   const state = {
     tabs: [],
     activeTabId: 0,
     settings: {
       theme: 'dark', accent: 'amber', search_engine: 'ddg', shield_enabled: true,
-      strict_tracking: true, restore_session: true, shield_exceptions: []
+      strict_tracking: true, restore_session: true, send_dnt: true, https_only: false,
+      show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial', animations: true,
+      suggest_tabs: true, suggest_bookmarks: true, suggest_history: true, suggest_sites: true,
+      download_dir: '', shield_exceptions: []
     },
+    profiles: [],
+    activeProfileId: 'default',
+    canManageProfiles: true,
+    downloadDirEffective: '',
     bookmarks: [],
     downloads: [],
     topSites: [],
@@ -62,6 +73,8 @@
     historyRev: 0
   };
 
+  const DEFAULT_SETTINGS = JSON.parse(JSON.stringify(state.settings));
+
   const ui = {
     overlay: null,
     overlayHoldUntil: 0,
@@ -76,6 +89,14 @@
     histQuery: '',
     bmQuery: '',
     settingsSection: null,
+    editingProfile: null,
+    editEmoji: '✦',
+    editColor: 'amber',
+    newEmoji: '🚀',
+    newColor: 'sky',
+    importSources: null,
+    importDone: {},
+    openCreateProfile: false,
     findQuery: '',
     findCount: 0,
     findIndex: 0,
@@ -98,13 +119,15 @@
     siteIcon: $('#siteIcon'), siteIconUse: $('#siteIconUse'), urlInput: $('#urlInput'),
     readerBtn: $('#readerBtn'), bookmarkBtn: $('#bookmarkBtn'), shieldBtn: $('#shieldBtn'),
     shieldIconUse: $('#shieldIconUse'), shieldCount: $('#shieldCount'),
-    downloadsBtn: $('#downloadsBtn'), dlDot: $('#dlDot'), bookmarksBtn: $('#bookmarksBtn'), menuBtn: $('#menuBtn'),
+    downloadsBtn: $('#downloadsBtn'), dlDot: $('#dlDot'), bookmarksBtn: $('#bookmarksBtn'),
+    profileBtn: $('#profileBtn'), profileEmoji: $('#profileEmoji'), menuBtn: $('#menuBtn'),
     findbar: $('#findbar'), findInput: $('#findInput'), findCount: $('#findCount'),
     findPrevBtn: $('#findPrevBtn'), findNextBtn: $('#findNextBtn'), findCloseBtn: $('#findCloseBtn'),
     newtabBadge: $('#newtabBadge'), newtabBadgeText: $('#newtabBadgeText'), newtabEyebrow: $('#newtabEyebrow'),
     newtabTitle: $('#newtabTitle'), newtabSubtitle: $('#newtabSubtitle'), newtabInput: $('#newtabInput'),
     newtabGo: $('#newtabGo'), ntDrop: $('#ntDrop'), ntTiles: $('#ntTiles'),
     ntBlockedToday: $('#ntBlockedToday'), ntBlockedTotal: $('#ntBlockedTotal'), ntPrivateBtn: $('#ntPrivateBtn'),
+    ntPulseToday: $('#ntPulseToday'), ntPulseTotal: $('#ntPulseTotal'),
     modalRoot: $('#modalRoot'), toasts: $('#toasts')
   };
 
@@ -118,6 +141,10 @@
 
   function formatNum(n) { return nf.format(Number(n) || 0); }
   function activeTab() { return state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0] || null; }
+  function activeProfile() {
+    return (state.profiles || []).find((p) => p.id === state.activeProfileId) || (state.profiles || [])[0] || { id: 'default', name: 'Principal', color: 'amber', emoji: '✦' };
+  }
+  function profileColorClass(color) { return `pc-${PROFILE_COLORS.includes(color) ? color : 'amber'}`; }
   function isNewtab(tab) { return !tab || !tab.url; }
   function hostOf(url) {
     try { return new URL(url).hostname.replace(/^www\./i, ''); } catch (_) { return ''; }
@@ -199,6 +226,8 @@
     html.dataset.theme = resolved === 'light' ? 'light' : 'dark';
     html.dataset.accent = state.settings.accent || 'amber';
     html.dataset.private = state.private ? 'true' : 'false';
+    html.dataset.newtab = state.settings.newtab_style === 'minimal' ? 'minimal' : 'editorial';
+    html.dataset.motion = state.settings.animations === false ? 'off' : 'on';
   }
 
   if (window.matchMedia) {
@@ -302,6 +331,13 @@
     els.loadingBar.hidden = !loading;
     els.privatePill.hidden = !state.private;
 
+    const prof = activeProfile();
+    els.profileBtn.hidden = !!state.private;
+    els.profileBtn.className = `profile-chip ${profileColorClass(prof.color)}`;
+    els.profileEmoji.textContent = prof.emoji || '✦';
+    els.profileBtn.title = `Perfil: ${prof.name}. Clic para cambiar o gestionar perfiles.`;
+    els.profileBtn.setAttribute('aria-label', `Perfil activo: ${prof.name}. Gestionar perfiles`);
+
     if (newtab) document.title = 'Vela — Nueva pestaña';
     else if (active) document.title = `${active.title || hostOf(active.url) || 'Vela'} — Vela`;
   }
@@ -322,8 +358,16 @@
     }
     els.ntBlockedToday.textContent = formatNum(state.stats?.blockedToday || 0);
     els.ntBlockedTotal.textContent = formatNum(state.stats?.blockedTotal || 0);
+    els.ntPulseToday.hidden = state.settings.show_newtab_stats === false;
+    els.ntPulseTotal.hidden = state.settings.show_newtab_stats === false;
     els.ntPrivateBtn.hidden = priv;
 
+    const showTiles = state.settings.show_top_sites !== false;
+    els.ntTiles.hidden = !showTiles;
+    if (!showTiles) {
+      els.ntTiles.innerHTML = '';
+      return;
+    }
     const sites = (state.topSites || []).slice(0, 6);
     if (!sites.length) {
       const emptyText = priv
@@ -476,26 +520,32 @@
     const seen = new Set();
 
     if (!q) {
-      for (const s of (state.topSites || []).slice(0, 5)) {
-        if (!s.url || seen.has(s.url)) continue;
-        seen.add(s.url);
-        items.push({ kind: 'site', group: 'Frecuentes', kindLabel: 'Sitio', title: s.title || hostOf(s.url), subtitle: hostOf(s.url), url: s.url, favicon: s.favicon, go: s.url });
+      const st = state.settings || {};
+      if (st.suggest_sites !== false) {
+        for (const s of (state.topSites || []).slice(0, 5)) {
+          if (!s.url || seen.has(s.url)) continue;
+          seen.add(s.url);
+          items.push({ kind: 'site', group: 'Frecuentes', kindLabel: 'Sitio', title: s.title || hostOf(s.url), subtitle: hostOf(s.url), url: s.url, favicon: s.favicon, go: s.url });
+        }
       }
-      for (const t of state.tabs) {
-        if (items.length >= 9) break;
-        if (t.id === state.activeTabId || !t.url || seen.has(t.url)) continue;
-        seen.add(t.url);
-        items.push({ kind: 'tab', group: 'Pestañas abiertas', kindLabel: 'Pestaña', title: t.title || hostOf(t.url), subtitle: hostOf(t.url), url: t.url, favicon: t.favicon, tabId: t.id, go: t.url });
+      if (st.suggest_tabs !== false) {
+        for (const t of state.tabs) {
+          if (items.length >= 9) break;
+          if (t.id === state.activeTabId || !t.url || seen.has(t.url)) continue;
+          seen.add(t.url);
+          items.push({ kind: 'tab', group: 'Pestañas abiertas', kindLabel: 'Pestaña', title: t.title || hostOf(t.url), subtitle: hostOf(t.url), url: t.url, favicon: t.favicon, tabId: t.id, go: t.url });
+        }
       }
       return items;
     }
 
     const head = webActionItem(q);
     const rest = [];
-    addMatching(rest, seen, 'tab', 'Pestañas abiertas', 'Pestaña', state.tabs.filter((t) => t.id !== state.activeTabId && t.url), q, 3);
-    addMatching(rest, seen, 'bookmark', 'Favoritos', 'Favorito', [...(state.bookmarks || [])].reverse(), q, 3);
-    addMatching(rest, seen, 'history', 'Historial', 'Historial', state.history || [], q, 5);
-    addMatching(rest, seen, 'site', 'Sitios frecuentes', 'Sitio', state.topSites || [], q, 3);
+    const st = state.settings || {};
+    if (st.suggest_tabs !== false) addMatching(rest, seen, 'tab', 'Pestañas abiertas', 'Pestaña', state.tabs.filter((t) => t.id !== state.activeTabId && t.url), q, 3);
+    if (st.suggest_bookmarks !== false) addMatching(rest, seen, 'bookmark', 'Favoritos', 'Favorito', [...(state.bookmarks || [])].reverse(), q, 3);
+    if (st.suggest_history !== false) addMatching(rest, seen, 'history', 'Historial', 'Historial', state.history || [], q, 5);
+    if (st.suggest_sites !== false) addMatching(rest, seen, 'site', 'Sitios frecuentes', 'Sitio', state.topSites || [], q, 3);
     rest.sort((a, b) => (b.score || 0) - (a.score || 0));
     // Reagrupa por secciones para que nunca se repita una etiqueta de grupo.
     const order = ['Pestañas abiertas', 'Favoritos', 'Historial', 'Sitios frecuentes'];
@@ -560,10 +610,22 @@
     if (name === 'history') ui.histQuery = '';
     if (name === 'bookmarks') ui.bmQuery = '';
     if (name === 'settings') ui.settingsSection = opts.section || null;
+    if (name === 'profiles') {
+      ui.editingProfile = null;
+      if (!ui.newEmoji) ui.newEmoji = '🚀';
+      if (!ui.newColor) ui.newColor = 'sky';
+      ipc({ cmd: 'get_profiles' });
+    }
+    if (name === 'import') {
+      ui.importSources = null;
+      ui.importDone = {};
+    }
+    ui.openCreateProfile = !!opts.create;
     if (name === 'history' || name === 'bookmarks' || name === 'commands') ipc({ cmd: 'get_history' });
     if (name === 'omnibox') closeNewtabDrop();
     if (!state.overlayOpen || prev !== name) ipc({ cmd: 'overlay', open: true });
     renderOverlay({ focus: true, select: opts.select !== false });
+    if (name === 'import') ipc({ cmd: 'get_import_sources' });
     updateView();
   }
 
@@ -676,7 +738,7 @@
     switch (name) {
       case 'commands': return 'panel-narrow';
       case 'menu': return 'panel-menu';
-      case 'settings': case 'shield': case 'about': return 'panel-mid';
+      case 'settings': case 'shield': case 'about': case 'import': return 'panel-mid';
       default: return 'panel-wide';
     }
   }
@@ -708,6 +770,8 @@
       case 'menu': html = menuPanelHtml(); break;
       case 'shortcuts': html = shortcutsPanelHtml(); break;
       case 'about': html = aboutPanelHtml(); break;
+      case 'profiles': html = profilesPanelHtml(); break;
+      case 'import': html = importPanelHtml(); break;
       default: html = '';
     }
     els.panel.innerHTML = html;
@@ -723,6 +787,16 @@
       requestAnimationFrame(() => {
         const target = $('#settings-privacy');
         if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      });
+    } else if (name === 'profiles' && ui.openCreateProfile) {
+      ui.openCreateProfile = false;
+      requestAnimationFrame(() => {
+        const input = $('#newProfileName');
+        if (input) {
+          input.focus();
+          const form = $('#newProfileForm');
+          if (form && typeof form.scrollIntoView === 'function') form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
       });
     }
   }
@@ -875,6 +949,8 @@
     const themes = [['dark', 'Oscuro', 'moon'], ['light', 'Claro', 'sun'], ['system', 'Sistema', 'monitor']];
     const accents = [['amber', 'Ámbar'], ['mint', 'Menta'], ['sky', 'Cielo'], ['rose', 'Rosa'], ['violet', 'Violeta']];
     const opts = engines().map((e) => `<option value="${esc(e.id)}" ${s.search_engine === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+    const prof = activeProfile();
+    const effDir = state.downloadDirEffective || 'Carpeta Descargas de Windows';
     const body = `<div class="settings-grid">
       <section class="setting-card">
         <h3>Apariencia</h3>
@@ -887,24 +963,39 @@
         <div class="swatches" role="group" aria-label="Color de acento">
           ${accents.map(([id, label]) => `<button type="button" class="swatch ${s.accent === id ? 'active' : ''}" data-accent="${id}" data-action="set-setting" data-key="accent" data-value="${id}" title="${esc(label)}" aria-label="Acento ${esc(label)}" aria-pressed="${s.accent === id}">${icon('check')}</button>`).join('')}
         </div>
+        <div class="field-label">Nueva pestaña</div>
+        <div class="segmented" role="group" aria-label="Estilo de nueva pestaña">
+          <button type="button" class="${s.newtab_style !== 'minimal' ? 'active' : ''}" data-action="set-setting" data-key="newtab_style" data-value="editorial" aria-pressed="${s.newtab_style !== 'minimal'}">${icon('sparkles')} Editorial</button>
+          <button type="button" class="${s.newtab_style === 'minimal' ? 'active' : ''}" data-action="set-setting" data-key="newtab_style" data-value="minimal" aria-pressed="${s.newtab_style === 'minimal'}">${icon('minus')} Minimalista</button>
+        </div>
+        <div class="settings-divider"></div>
+        ${toggleRow('animations', 'Animaciones de interfaz', 'Transiciones suaves en paneles, pestañas y botones. Desactívalas si prefieres una respuesta instantánea.')}
       </section>
 
       <section class="setting-card">
-        <h3>Búsqueda</h3>
+        <h3>Búsqueda y sugerencias</h3>
         <p>El motor que Vela usa cuando escribes una frase en lugar de una dirección.</p>
         <label class="select-wrap">
           <select data-setting-select="search_engine" aria-label="Motor de búsqueda predeterminado">${opts}</select>
           ${icon('chevron-down')}
         </label>
         <p class="hint">Bangs rápidos: <kbd>!g</kbd> Google · <kbd>!w</kbd> Wikipedia · <kbd>!gh</kbd> GitHub · <kbd>!yt</kbd> YouTube · <kbd>!ddg</kbd> DuckDuckGo.</p>
+        <div class="field-label">Sugerencias locales en la barra</div>
+        <div class="toggle-grid">
+          ${toggleRow('suggest_tabs', 'Pestañas abiertas', 'Sugiere pestañas que ya tienes abiertas.')}
+          ${toggleRow('suggest_bookmarks', 'Favoritos', 'Busca entre tus sitios guardados.')}
+          ${toggleRow('suggest_history', 'Historial', 'Recupera páginas que visitaste antes.')}
+          ${toggleRow('suggest_sites', 'Sitios frecuentes', 'Muestra tus accesos más usados.')}
+        </div>
       </section>
 
       <section class="setting-card wide" id="settings-privacy">
-        <h3>Privacidad</h3>
+        <h3>Privacidad y seguridad</h3>
         <p>Protección activa desde el primer segundo, sin configuraciones eternas ni complementos que espiar.</p>
         ${toggleRow('shield_enabled', 'Escudo de Vela', 'Bloquea anuncios y rastreadores con una lista local de dominios. Puedes desactivarlo por sitio desde el escudo.')}
         ${toggleRow('strict_tracking', 'Prevención de rastreo estricta', 'Capa adicional de WebView2 que limita rastreadores entre sitios. Si alguna página se comporta raro, pruébala en modo equilibrado.')}
-        ${toggleRow('restore_session', 'Restaurar pestañas al abrir', 'Vela recuerda las pestañas que tenías abiertas y las devuelve en el próximo inicio.')}
+        ${toggleRow('send_dnt', 'Enviar DNT y Sec-GPC', 'Pide a los sitios que no te rastreen mediante las cabeceras Do Not Track y Global Privacy Control.')}
+        ${toggleRow('https_only', 'Solo HTTPS (experimental)', 'Convierte automáticamente las direcciones http:// en https:// al navegar, salvo localhost e IPs locales. Un sitio que solo funcione con HTTP dejará de cargar mientras esté activo.')}
         <div class="stat-strip">
           <div class="stat"><b>${formatNum(state.stats?.blockedToday || 0)}</b><span>Bloqueados hoy</span></div>
           <div class="stat"><b>${formatNum(state.stats?.blockedTotal || 0)}</b><span>Bloqueados en total</span></div>
@@ -913,6 +1004,52 @@
         <div class="actions-row">
           <button class="btn danger" type="button" data-action="clear-browsing-data">${icon('trash')} Borrar datos de navegación</button>
           <button class="btn ghost danger" type="button" data-action="clear-history-settings">${icon('clock')} Borrar historial</button>
+          <button class="btn ghost" type="button" data-action="reset-settings">${icon('refresh')} Restablecer ajustes</button>
+        </div>
+      </section>
+
+      <section class="setting-card">
+        <h3>Inicio y nueva pestaña</h3>
+        <p>Decide qué ves al abrir una pestaña nueva y qué recuerda Vela entre sesiones.</p>
+        ${toggleRow('restore_session', 'Restaurar pestañas al abrir', 'Vela recuerda las pestañas que tenías abiertas y las devuelve en el próximo inicio.')}
+        ${toggleRow('show_top_sites', 'Accesos directos', 'Muestra tus favoritos y sitios frecuentes como tarjetas en la nueva pestaña.')}
+        ${toggleRow('show_newtab_stats', 'Contadores de bloqueo', 'Muestra cuántos anuncios y rastreadores se bloquearon hoy y en total.')}
+      </section>
+
+      <section class="setting-card">
+        <h3>Descargas</h3>
+        <p>Elige dónde guardar los archivos. Vela los escribe directamente ahí, sin servicios intermedios.</p>
+        <div class="field-label">Carpeta actual</div>
+        <div class="path-box">${icon('folder')}<span title="${esc(effDir)}">${esc(effDir)}</span></div>
+        <div class="actions-row">
+          <button class="btn" type="button" data-action="choose-download-dir">${icon('folder')} Cambiar carpeta…</button>
+          <button class="btn ghost" type="button" data-action="reset-download-dir" ${s.download_dir ? '' : 'disabled'}>Usar la predeterminada</button>
+        </div>
+        <p class="mini-note">Los archivos ya descargados no se mueven al cambiar la carpeta.</p>
+      </section>
+
+      <section class="setting-card">
+        <h3>Perfiles</h3>
+        <p>Separa contextos con historial, favoritos, cookies, ajustes y sesión propios.</p>
+        <div class="profile-hero ${profileColorClass(prof.color)}" style="margin-bottom:12px">
+          <div class="profile-avatar sm">${esc(prof.emoji || '✦')}</div>
+          <div class="profile-hero-copy"><b>${esc(prof.name)}</b><span>Perfil activo · ${state.profiles.length} perfil${state.profiles.length === 1 ? '' : 'es'} en este equipo</span></div>
+        </div>
+        <div class="actions-row" style="margin-top:0">
+          <button class="btn primary" type="button" data-action="open-panel" data-panel="profiles">${icon('users')} Gestionar perfiles</button>
+          <button class="btn ghost" type="button" data-action="open-panel" data-panel="profiles" data-create="1">${icon('plus')} Nuevo perfil</button>
+        </div>
+      </section>
+
+      <section class="setting-card">
+        <h3>Importar datos</h3>
+        <p>Trae tus favoritos e historial de Chrome, Edge, Brave, Firefox, Vivaldi, Opera o de un archivo HTML exportado.</p>
+        <div class="about-points" style="margin-top:0">
+          <li>${icon('check')}<span>Lectura local y solo lectura: tu navegador anterior no se modifica.</span></li>
+          <li>${icon('check')}<span>Los favoritos y páginas que ya tengas no se duplican.</span></li>
+        </div>
+        <div class="actions-row">
+          <button class="btn primary" type="button" data-action="open-panel" data-panel="import">${icon('download')} Importar de otro navegador</button>
         </div>
       </section>
 
@@ -1003,29 +1140,39 @@
   // ---- Menú -----------------------------------------------------------------
   function menuPanelHtml() {
     const active = activeTab();
+    const prof = activeProfile();
     const canRead = !!(active && (active.canReader || active.reader) && !isNewtab(active));
     const canFind = !!(active && !isNewtab(active));
     const item = (action, iconName, label, shortcut = '', extra = '') =>
       `<button class="menu-item ${extra}" type="button" data-action="${action}">${icon(iconName)}<span class="menu-label">${esc(label)}</span>${shortcut ? `<span class="menu-shortcut">${esc(shortcut)}</span>` : ''}</button>`;
+    const pitem = (iconName, label, panel, shortcut = '') =>
+      `<button class="menu-item" type="button" data-action="open-panel" data-panel="${panel}">${icon(iconName)}<span class="menu-label">${esc(label)}</span>${shortcut ? `<span class="menu-shortcut">${esc(shortcut)}</span>` : ''}</button>`;
     return `<div class="menu-shell">
       <div class="menu-head">
         <div class="menu-brand">${icon('flame')}<span>vela</span><small>v${esc(state.version || '')}</small></div>
         <button class="icon-btn sm" type="button" data-action="close-overlay" title="Cerrar (Esc)" aria-label="Cerrar menú">${icon('x')}</button>
       </div>
+      ${state.private ? '' : `<button class="profile-hero ${profileColorClass(prof.color)}" style="width:100%;text-align:left;margin:0 0 8px;padding:10px 12px" type="button" data-action="open-panel" data-panel="profiles" title="Cambiar o gestionar perfiles">
+        <div class="profile-avatar sm">${esc(prof.emoji || '✦')}</div>
+        <div class="profile-hero-copy"><b>${esc(prof.name)}</b><span>Perfil activo · cambiar o gestionar</span></div>
+        ${icon('chevron-right')}
+      </button>`}
       ${item('new-tab', 'plus', 'Nueva pestaña', 'Ctrl T')}
-      ${item('new-private', 'eye-off', 'Nueva ventana privada', 'Ctrl ⇧ N')}
+      ${state.private ? '' : item('new-private', 'eye-off', 'Nueva ventana privada', 'Ctrl ⇧ N')}
       <div class="menu-sep"></div>
-      ${item('open-panel', 'clock', 'Historial', 'Ctrl H').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="history"')}
-      ${item('open-panel', 'bookmark', 'Favoritos', 'Ctrl B').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="bookmarks"')}
-      ${item('open-panel', 'download', 'Descargas', 'Ctrl J').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="downloads"')}
+      ${pitem('clock', 'Historial', 'history', 'Ctrl H')}
+      ${pitem('bookmark', 'Favoritos', 'bookmarks', 'Ctrl B')}
+      ${pitem('download', 'Descargas', 'downloads', 'Ctrl J')}
       <div class="menu-sep"></div>
       ${item('menu-find', 'search', 'Buscar en la página', 'Ctrl F', canFind ? '' : 'disabled')}
       ${item('menu-toggle-reader', 'reader', active && active.reader ? 'Salir del modo lectura' : 'Modo lectura', '', canRead ? '' : 'disabled')}
-      ${item('open-panel', 'shield', 'Escudo de Vela', '', '').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="shield"')}
+      ${pitem('shield', 'Escudo de Vela', 'shield')}
       <div class="menu-sep"></div>
-      ${item('open-panel', 'settings', 'Ajustes', 'Ctrl ,').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="settings"')}
-      ${item('open-panel', 'keyboard', 'Atajos de teclado', '').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="shortcuts"')}
-      ${item('open-panel', 'info', 'Acerca de Vela', '').replace('data-action="open-panel"', 'data-action="open-panel" data-panel="about"')}
+      ${state.private ? '' : pitem('users', 'Perfiles', 'profiles')}
+      ${state.private ? '' : pitem('download', 'Importar datos de otro navegador', 'import')}
+      ${pitem('settings', 'Ajustes', 'settings', 'Ctrl ,')}
+      ${pitem('keyboard', 'Atajos de teclado', 'shortcuts')}
+      ${pitem('info', 'Acerca de Vela', 'about')}
       <div class="menu-sep"></div>
       ${item('menu-quit', 'power', 'Salir de Vela', '', 'danger')}
     </div>`;
@@ -1116,6 +1263,129 @@
     });
   }
 
+  // ---- Perfiles -------------------------------------------------------------
+  function emojiPickerHtml(selected, action) {
+    return PROFILE_EMOJIS.map((emoji) => `<button type="button" class="emoji-option ${emoji === selected ? 'active' : ''}" data-action="${action}" data-emoji="${esc(emoji)}" aria-label="Icono ${esc(emoji)}" aria-pressed="${emoji === selected}">${emoji}</button>`).join('');
+  }
+
+  function colorPickerHtml(selected, action) {
+    return PROFILE_COLORS.map((color) => `<button type="button" class="color-swatch ${profileColorClass(color)} ${color === selected ? 'active' : ''}" data-action="${action}" data-color="${color}" title="${esc(color)}" aria-label="Color ${esc(color)}" aria-pressed="${color === selected}">${icon('check')}</button>`).join('');
+  }
+
+  function profilesPanelHtml() {
+    const profiles = state.profiles || [];
+    const current = activeProfile();
+    const editing = ui.editingProfile ? profiles.find((p) => p.id === ui.editingProfile) : null;
+    const cards = profiles.map((p) => {
+      const isActive = p.id === state.activeProfileId;
+      return `<div class="profile-card ${profileColorClass(p.color)} ${isActive ? 'active' : ''}" data-profile-card="${esc(p.id)}">
+        <div class="profile-avatar sm">${esc(p.emoji || '✦')}</div>
+        <div class="profile-card-copy">
+          <b>${esc(p.name)} ${isActive ? '<span class="profile-badge">Activo</span>' : ''}</b>
+          <span>${isActive ? 'Historial, favoritos, cookies y ajustes propios' : 'Perfil aislado en este equipo'}</span>
+        </div>
+        <div class="profile-card-actions">
+          ${isActive ? '' : `<button class="btn" type="button" data-action="switch-profile" data-id="${esc(p.id)}">Usar</button>`}
+          <button class="icon-btn sm" type="button" data-action="edit-profile" data-id="${esc(p.id)}" title="Editar perfil" aria-label="Editar perfil ${esc(p.name)}">${icon('settings')}</button>
+          ${!isActive && profiles.length > 1 ? `<button class="icon-btn sm row-del" type="button" data-action="delete-profile" data-id="${esc(p.id)}" title="Eliminar perfil" aria-label="Eliminar perfil ${esc(p.name)}">${icon('trash')}</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    const editHtml = editing ? `<div class="profile-edit ${profileColorClass(ui.editColor)}" id="editProfileForm">
+        <h3>Editar «${esc(editing.name)}»</h3>
+        <p>El nombre, el icono y el color son solo la cara visible; cada perfil mantiene sus datos separados.</p>
+        <div class="profile-form-row">
+          <label class="field">${icon('users')}<input id="editProfileName" type="text" maxlength="36" value="${esc(editing.name)}" placeholder="Nombre del perfil" aria-label="Nombre del perfil"></label>
+          <button class="btn primary" type="button" data-action="save-profile" data-id="${esc(editing.id)}">${icon('check')} Guardar</button>
+          <button class="btn ghost" type="button" data-action="cancel-edit-profile">Cancelar</button>
+        </div>
+        <div class="field-label">Icono</div>
+        <div class="emoji-picker">${emojiPickerHtml(ui.editEmoji || editing.emoji, 'pick-edit-emoji')}</div>
+        <div class="field-label">Color</div>
+        <div class="color-picker">${colorPickerHtml(ui.editColor || editing.color, 'pick-edit-color')}</div>
+      </div>` : '';
+
+    const body = `
+      <div class="profile-hero ${profileColorClass(current.color)}">
+        <div class="profile-avatar lg">${esc(current.emoji || '✦')}</div>
+        <div class="profile-hero-copy">
+          <b>${esc(current.name)}</b>
+          <span>Perfil activo · ${profiles.length} perfil${profiles.length === 1 ? '' : 'es'} en este equipo. Cada uno guarda su propio historial, favoritos, cookies, ajustes, descargas y sesión.</span>
+        </div>
+        <span class="profile-badge">En uso</span>
+      </div>
+
+      <div class="profiles-grid">${cards}</div>
+      ${editHtml}
+
+      <div class="profile-create ${profileColorClass(ui.newColor)}" id="newProfileForm">
+        <h3>Crear un perfil nuevo</h3>
+        <p>Se abrirá en una ventana nueva con su propio espacio aislado. El perfil actual permanece intacto y podrás volver a él cuando quieras.</p>
+        <div class="profile-form-row">
+          <label class="field">${icon('users')}<input id="newProfileName" type="text" maxlength="36" placeholder="Nombre del perfil (ej. Trabajo, Personal, Estudios)" aria-label="Nombre del perfil nuevo"></label>
+          <button class="btn primary" type="button" data-action="create-profile">${icon('plus')} Crear y abrir</button>
+        </div>
+        <div class="field-label">Icono</div>
+        <div class="emoji-picker">${emojiPickerHtml(ui.newEmoji || '🚀', 'pick-new-emoji')}</div>
+        <div class="field-label">Color</div>
+        <div class="color-picker">${colorPickerHtml(ui.newColor || 'sky', 'pick-new-color')}</div>
+      </div>
+      <div class="privacy-note">${icon('info')}<div><b>¿Cómo funcionan?</b> Cada perfil usa una carpeta y un perfil de WebView2 distintos dentro de <code>%LOCALAPPDATA%\\Vela\\profiles</code>. Al cambiar de perfil, Vela abre una ventana nueva con ese perfil y cierra la actual. Las ventanas privadas no usan perfiles.</div></div>`;
+    return panelShell({
+      kicker: 'Perfiles',
+      title: 'Tus espacios.',
+      desc: 'Trabajo, estudios, personal o lo que tú quieras: historial, favoritos, cookies, ajustes, descargas y sesión separados de verdad.',
+      body
+    });
+  }
+
+  // ---- Importar -------------------------------------------------------------
+  function importPanelHtml() {
+    const sources = ui.importSources;
+    let listHtml = '';
+    if (sources === null) {
+      listHtml = `<div class="import-empty">Buscando navegadores instalados y sus perfiles…</div>`;
+    } else if (!sources.length) {
+      listHtml = `<div class="import-empty">No se encontraron navegadores con favoritos o historial en este equipo. Puedes importar un archivo HTML exportado desde tu navegador.</div>`;
+    } else {
+      listHtml = `<div class="import-list">${sources.map((s) => {
+        const done = ui.importDone && ui.importDone[s.id];
+        return `<div class="import-card ${done ? 'done' : ''}">
+          <div class="import-logo">${esc(BROWSER_LETTER[s.browser] || (s.browser_name || '?').charAt(0))}</div>
+          <div class="import-copy">
+            <b>${esc(s.browser_name)} · ${esc(s.profile)}</b>
+            <span>${formatNum(s.bookmarks)} favorito${s.bookmarks === 1 ? '' : 's'} · ${formatNum(s.history)} página${s.history === 1 ? '' : 's'} de historial disponibles</span>
+          </div>
+          <button class="btn" type="button" data-action="import-source" data-id="${esc(s.id)}" ${done ? 'disabled' : ''}>${done ? `${icon('check')} Importado` : 'Importar'}</button>
+        </div>`;
+      }).join('')}</div>`;
+    }
+    const body = `
+      <div class="import-section-title">Navegadores detectados en este equipo</div>
+      ${listHtml}
+      <div class="import-section-title">Desde un archivo</div>
+      <div class="import-card">
+        <div class="import-logo">H</div>
+        <div class="import-copy">
+          <b>Archivo HTML de favoritos</b>
+          <span>Chrome, Edge, Firefox, Brave, Vivaldi, Opera y Safari permiten exportar tus favoritos como HTML.</span>
+        </div>
+        <button class="btn" type="button" data-action="choose-import-file">Elegir archivo…</button>
+      </div>
+      <div class="privacy-note">${icon('info')}<div><b>Solo lectura y en tu equipo.</b> Vela lee una copia temporal de las bases de datos de historial y de los favoritos; nunca modifica el navegador de origen ni envía nada a internet. Se importan favoritos e historial, no contraseñas, extensiones ni cookies.</div></div>
+      <div class="actions-row">
+        <button class="btn ghost" type="button" data-action="reload-import-sources">${icon('refresh')} Volver a detectar</button>
+        <button class="btn ghost" type="button" data-action="open-panel" data-panel="settings">${icon('settings')} Volver a ajustes</button>
+      </div>`;
+    return panelShell({
+      kicker: 'Migración',
+      title: 'Importar datos',
+      desc: 'Trae tus favoritos e historial desde otros navegadores. Los duplicados se omiten y todo queda disponible al instante en Vela.',
+      body
+    });
+  }
+
   // ---- Paleta de comandos ---------------------------------------------------
   function renderCommandsPanel(opts = {}) {
     els.panel.innerHTML = `<div class="cmd-shell">
@@ -1164,6 +1434,9 @@
       { id: 'bookmarks', title: 'Abrir favoritos', subtitle: 'Ver y organizar tus sitios guardados', icon: 'bookmark', hint: 'Ctrl B', keywords: 'favoritos guardados', keep: true, run: () => openOverlay('bookmarks') },
       { id: 'downloads', title: 'Abrir descargas', subtitle: 'Ver archivos descargados y su estado', icon: 'download', hint: 'Ctrl J', keywords: 'descargas archivos', keep: true, run: () => openOverlay('downloads') },
       { id: 'shield', title: 'Escudo de Vela', subtitle: 'Ver anuncios y rastreadores bloqueados', icon: 'shield', keywords: 'escudo privacidad bloqueos anuncios rastreadores', keep: true, run: () => openOverlay('shield') },
+      { id: 'profiles', title: 'Gestionar perfiles', subtitle: 'Crear, editar o cambiar de perfil aislado', icon: 'users', keywords: 'perfiles perfil cuentas espacios trabajo personal', disabled: !!state.private, keep: true, run: () => openOverlay('profiles') },
+      { id: 'import', title: 'Importar datos de otro navegador', subtitle: 'Favoritos e historial de Chrome, Edge, Brave, Firefox…', icon: 'download', keywords: 'importar migrar favoritos historial chrome edge brave firefox opera vivaldi', disabled: !!state.private, keep: true, run: () => openOverlay('import') },
+      { id: 'download-dir', title: 'Cambiar carpeta de descargas', subtitle: 'Elegir otra carpeta para los próximos archivos', icon: 'folder', keywords: 'descargas carpeta directorio guardar', run: () => ipc({ cmd: 'choose_download_dir' }) },
       { id: 'settings', title: 'Abrir ajustes', subtitle: 'Tema, acento, búsqueda, privacidad y sesión', icon: 'settings', hint: 'Ctrl ,', keywords: 'ajustes configuracion preferencias tema', keep: true, run: () => openOverlay('settings') },
       { id: 'shortcuts', title: 'Ver atajos de teclado', subtitle: 'Todos los atajos de Vela en una tabla', icon: 'keyboard', keywords: 'atajos teclado shortcuts', keep: true, run: () => openOverlay('shortcuts') },
       { id: 'about', title: 'Acerca de Vela', subtitle: 'Versión, filosofía y enlaces del proyecto', icon: 'info', keywords: 'acerca info version', keep: true, run: () => openOverlay('about') },
@@ -1372,7 +1645,7 @@
     const active = activeTab();
     switch (action) {
       case 'close-overlay': closeOverlay(); break;
-      case 'open-panel': openOverlay(actionEl.dataset.panel, { section: actionEl.dataset.section || null }); break;
+      case 'open-panel': openOverlay(actionEl.dataset.panel, { section: actionEl.dataset.section || null, create: actionEl.dataset.create === '1' }); break;
       case 'open-url': {
         const url = actionEl.dataset.url || '';
         if (!url) break;
@@ -1412,6 +1685,116 @@
       case 'menu-find': closeOverlay(); ipc({ cmd: 'shortcut', action: 'find' }); break;
       case 'menu-toggle-reader': closeOverlay(); ipc({ cmd: 'toggle_reader' }); break;
       case 'menu-quit': ipc({ cmd: 'quit' }); break;
+
+      // Perfiles
+      case 'switch-profile':
+        if (actionEl.dataset.id) ipc({ cmd: 'switch_profile', id: actionEl.dataset.id });
+        break;
+      case 'edit-profile': {
+        const id = actionEl.dataset.id;
+        const prof = (state.profiles || []).find((p) => p.id === id);
+        if (!prof) break;
+        ui.editingProfile = id;
+        ui.editEmoji = prof.emoji || '✦';
+        ui.editColor = prof.color || 'amber';
+        renderPanel('profiles', { focus: false });
+        requestAnimationFrame(() => {
+          const input = $('#editProfileName');
+          if (input) { input.focus(); input.select(); }
+          const form = $('#editProfileForm');
+          if (form && typeof form.scrollIntoView === 'function') form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        });
+        break;
+      }
+      case 'cancel-edit-profile':
+        ui.editingProfile = null;
+        renderPanel('profiles', { focus: false });
+        break;
+      case 'pick-edit-emoji':
+        if (ui.editingProfile) {
+          ui.editEmoji = actionEl.dataset.emoji || '✦';
+          $$('#editProfileForm .emoji-option').forEach((b) => { const on = b.dataset.emoji === ui.editEmoji; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        }
+        break;
+      case 'pick-edit-color':
+        if (ui.editingProfile) {
+          ui.editColor = actionEl.dataset.color || 'amber';
+          $$('#editProfileForm .color-swatch').forEach((b) => { const on = b.dataset.color === ui.editColor; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+          const form = $('#editProfileForm');
+          if (form) form.className = `profile-edit ${profileColorClass(ui.editColor)}`;
+        }
+        break;
+      case 'pick-new-emoji':
+        ui.newEmoji = actionEl.dataset.emoji || '🚀';
+        $$('#newProfileForm .emoji-option').forEach((b) => { const on = b.dataset.emoji === ui.newEmoji; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        break;
+      case 'pick-new-color':
+        ui.newColor = actionEl.dataset.color || 'sky';
+        $$('#newProfileForm .color-swatch').forEach((b) => { const on = b.dataset.color === ui.newColor; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        {
+          const form = $('#newProfileForm');
+          if (form) form.className = `profile-create ${profileColorClass(ui.newColor)}`;
+        }
+        break;
+      case 'create-profile': {
+        const input = $('#newProfileName');
+        const name = (input && input.value || '').trim();
+        if (!name) { if (input) { input.focus(); input.classList.add('invalid'); } showToast('Escribe un nombre para el perfil nuevo.', 'warn'); break; }
+        ipc({ cmd: 'create_profile', name, emoji: ui.newEmoji || '🚀', color: ui.newColor || 'sky' });
+        break;
+      }
+      case 'save-profile': {
+        const id = actionEl.dataset.id || ui.editingProfile;
+        const input = $('#editProfileName');
+        const name = (input && input.value || '').trim();
+        if (!id) break;
+        if (!name) { if (input) input.focus(); showToast('El perfil necesita un nombre.', 'warn'); break; }
+        ipc({ cmd: 'update_profile', id, name, emoji: ui.editEmoji || '✦', color: ui.editColor || 'amber' });
+        ui.editingProfile = null;
+        break;
+      }
+      case 'delete-profile': {
+        const id = actionEl.dataset.id;
+        const prof = (state.profiles || []).find((p) => p.id === id);
+        if (!id || !prof) break;
+        confirmDialog({
+          title: `¿Eliminar el perfil «${prof.name}»?`,
+          message: 'Se borrarán de forma permanente su historial, favoritos, ajustes, descargas y cookies guardadas en este equipo. Esta acción no se puede deshacer.',
+          confirmLabel: 'Eliminar perfil',
+          onConfirm: () => ipc({ cmd: 'delete_profile', id })
+        });
+        break;
+      }
+
+      // Importación
+      case 'import-source':
+        if (actionEl.dataset.id && !actionEl.disabled) {
+          actionEl.disabled = true;
+          actionEl.textContent = 'Importando…';
+          ipc({ cmd: 'import_source', id: actionEl.dataset.id });
+        }
+        break;
+      case 'choose-import-file':
+        ipc({ cmd: 'choose_import_file' });
+        break;
+      case 'reload-import-sources':
+        ui.importSources = null;
+        ui.importDone = {};
+        renderPanel('import', { focus: false });
+        ipc({ cmd: 'get_import_sources' });
+        break;
+
+      // Descargas y ajustes
+      case 'choose-download-dir': ipc({ cmd: 'choose_download_dir' }); break;
+      case 'reset-download-dir': ipc({ cmd: 'reset_download_dir' }); break;
+      case 'reset-settings':
+        confirmDialog({
+          title: '¿Restablecer todos los ajustes?',
+          message: 'Tema, búsqueda, privacidad, nueva pestaña, descargas y sugerencias volverán a sus valores de fábrica. Tus favoritos, historial y perfiles no se tocan.',
+          confirmLabel: 'Restablecer ajustes',
+          onConfirm: () => ipc({ cmd: 'reset_settings' })
+        });
+        break;
       default: break;
     }
   }
@@ -1583,6 +1966,7 @@
   els.shieldBtn.addEventListener('click', () => openOverlay('shield'));
   els.downloadsBtn.addEventListener('click', () => openOverlay('downloads'));
   els.bookmarksBtn.addEventListener('click', () => openOverlay('bookmarks'));
+  els.profileBtn.addEventListener('click', () => openOverlay('profiles'));
   els.menuBtn.addEventListener('click', () => openOverlay('menu'));
 
   // Barra de direcciones (omnibox)
@@ -1758,6 +2142,14 @@
     } else if ((target.id === 'histSearch' || target.id === 'bmSearch') && e.key === 'Enter') {
       const first = target.id === 'histSearch' ? $('#histList .row-main') : $('#bmList .row-main');
       if (first) { e.preventDefault(); first.click(); }
+    } else if (target.id === 'newProfileName' && e.key === 'Enter') {
+      e.preventDefault();
+      const btn = $('#newProfileForm [data-action="create-profile"]');
+      if (btn) btn.click();
+    } else if (target.id === 'editProfileName' && e.key === 'Enter') {
+      e.preventDefault();
+      const btn = $('#editProfileForm [data-action="save-profile"]');
+      if (btn) btn.click();
     }
   });
 
@@ -1820,6 +2212,9 @@
 
   function onInit(payload) {
     Object.assign(state, payload || {});
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
+    state.profiles = Array.isArray(state.profiles) ? state.profiles : [];
+    state.profiles = state.profiles.length ? state.profiles : [{ id: 'default', name: 'Principal', color: 'amber', emoji: '✦' }];
     state.history = Array.isArray(payload && payload.history) ? payload.history : [];
     ui.ready = true;
     ui.lastActiveId = state.activeTabId;
@@ -1840,6 +2235,8 @@
     const prevFindOpen = state.findOpen;
     const history = state.history;
     Object.assign(state, next);
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
+    state.profiles = Array.isArray(state.profiles) ? state.profiles : [];
     state.history = history;
     applyTheme();
 
@@ -1879,6 +2276,8 @@
         renderBookmarksList();
       } else if (ui.overlay === 'history') {
         // La lista se actualiza con onHistory.
+      } else if (ui.overlay === 'import') {
+        // La lista de fuentes se actualiza con onImportSources / onImportDone.
       } else {
         renderPanel(ui.overlay, { focus: false });
       }
@@ -1906,7 +2305,7 @@
     if (command === 'focus_url') {
       openOverlay('omnibox', { select: true });
     } else if (command === 'open_panel' && data && data.panel) {
-      openOverlay(data.panel, { section: data.section || null });
+      openOverlay(data.panel, { section: data.section || null, create: !!data.create });
     } else if (command === 'focus_find') {
       // Si había un panel/omnibox local abierto, la búsqueda en página lo sustituye.
       if (ui.overlay) closeOverlayLocal();
@@ -1926,7 +2325,19 @@
     updateFindCount();
   }
 
-  window.__vela = { onInit, onState, onHistory, onEvent, onCommand, onFindResult };
+  function onImportSources(sources) {
+    ui.importSources = Array.isArray(sources) ? sources : [];
+    if (ui.overlay === 'import') renderPanel('import', { focus: false });
+  }
+
+  function onImportDone(info) {
+    if (!info) return;
+    ui.importDone = ui.importDone || {};
+    ui.importDone[info.id || 'html'] = true;
+    if (ui.overlay === 'import') renderPanel('import', { focus: false });
+  }
+
+  window.__vela = { onInit, onState, onHistory, onEvent, onCommand, onFindResult, onImportSources, onImportDone };
 
   // Arranque: pedimos el estado inicial a Rust.
   ipc({ cmd: 'ready' });

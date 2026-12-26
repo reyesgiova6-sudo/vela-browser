@@ -6,6 +6,7 @@
 //! en los módulos `app`, `privacy`, `scripts`, `store` y `urls`.
 
 pub mod app;
+pub mod import;
 pub mod privacy;
 pub mod scripts;
 pub mod store;
@@ -26,7 +27,11 @@ use app::{App, AppEvent};
 /// En Windows, tao exige que el bucle de eventos se cree en el hilo principal.
 /// La función no retorna mientras la ventana esté abierta; el proceso termina
 /// cuando se cierra la última pestaña o la ventana.
-pub fn run_gui(private: bool, initial_urls: Vec<String>) -> Result<(), String> {
+pub fn run_gui(
+    private: bool,
+    profile: Option<String>,
+    initial_urls: Vec<String>,
+) -> Result<(), String> {
     // Identidad propia en la barra de tareas (también cuando se hospeda la DLL
     // desde Python u otro anfitrión de pruebas).
     #[cfg(target_os = "windows")]
@@ -58,7 +63,8 @@ pub fn run_gui(private: bool, initial_urls: Vec<String>) -> Result<(), String> {
         .map_err(|e| format!("No se pudo crear la ventana: {e}"))?;
 
     let proxy = event_loop.create_proxy();
-    let mut app = App::new(&window, proxy, private, initial_urls)?;
+    let mut app = App::new(&window, proxy, private, profile, initial_urls)?;
+    window.set_title(&app.window_title());
     window.set_theme(match app.settings.theme.as_str() {
         "light" => Some(TaoTheme::Light),
         "dark" => Some(TaoTheme::Dark),
@@ -112,23 +118,44 @@ pub fn run_gui(private: bool, initial_urls: Vec<String>) -> Result<(), String> {
     });
 }
 
-/// Punto de entrada C para cargar Vela como DLL desde un anfitrión de confianza
-/// (por ejemplo, el host de pruebas en Python). `private` distinto de cero abre
-/// una ventana privada; `url` es una URL o búsqueda opcional en UTF-8.
+fn c_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    match unsafe { CStr::from_ptr(ptr) }.to_str() {
+        Ok(text) if !text.trim().is_empty() => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// Punto de entrada C para cargar Vela como DLL desde un anfitrión de confianza.
+/// `private` distinto de cero abre una ventana privada; `url` es una URL o
+/// búsqueda opcional en UTF-8.
 ///
 /// # Safety
 /// `url` debe ser NULL o un puntero válido a una cadena C terminada en NUL.
 #[no_mangle]
 pub unsafe extern "C" fn vela_run(private: i32, url: *const c_char) -> i32 {
-    let initial = if url.is_null() {
-        Vec::new()
-    } else {
-        match unsafe { CStr::from_ptr(url) }.to_str() {
-            Ok(text) if !text.trim().is_empty() => vec![text.to_string()],
-            _ => Vec::new(),
-        }
-    };
-    if let Err(err) = run_gui(private != 0, initial) {
+    let initial = c_string(url).into_iter().collect();
+    if let Err(err) = run_gui(private != 0, None, initial) {
+        eprintln!("[vela] error: {err}");
+        return 1;
+    }
+    0
+}
+
+/// Variante con perfil: `profile` es el id del perfil (NULL = perfil activo).
+///
+/// # Safety
+/// `profile` y `url` deben ser NULL o punteros válidos a cadenas C terminadas en NUL.
+#[no_mangle]
+pub unsafe extern "C" fn vela_run_profile(
+    private: i32,
+    profile: *const c_char,
+    url: *const c_char,
+) -> i32 {
+    let initial = c_string(url).into_iter().collect();
+    if let Err(err) = run_gui(private != 0, c_string(profile), initial) {
         eprintln!("[vela] error: {err}");
         return 1;
     }

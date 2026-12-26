@@ -4,6 +4,7 @@ use vela::run_gui;
 
 struct Options {
     private: bool,
+    profile: Option<String>,
     urls: Vec<String>,
     help: bool,
     version: bool,
@@ -12,13 +13,24 @@ struct Options {
 fn parse_args() -> Options {
     let mut opts = Options {
         private: false,
+        profile: None,
         urls: Vec::new(),
         help: false,
         version: false,
     };
-    for arg in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            opts.profile = Some(value.to_string());
+            continue;
+        }
         match arg.as_str() {
             "--private" | "-p" | "--incognito" => opts.private = true,
+            "--profile" => {
+                if let Some(value) = args.next() {
+                    opts.profile = Some(value);
+                }
+            }
             "--help" | "-h" | "/?" => opts.help = true,
             "--version" | "-V" => opts.version = true,
             other if other.starts_with("--") => {}
@@ -47,7 +59,7 @@ fn main() {
     if opts.help {
         show_message(
             "Vela — navegador minimalista y privado",
-            "Uso:\n  vela [url o búsqueda...]\n  vela --private [url...]\n\nOpciones:\n  -p, --private     Abre una ventana privada aislada\n  -V, --version     Muestra la versión\n  -h, --help        Muestra esta ayuda\n\nAtajos:\n  Ctrl+T nueva pestaña · Ctrl+W cerrar · Ctrl+L dirección\n  Ctrl+K comandos · Ctrl+F buscar · Ctrl+Shift+T recuperar pestaña\n  Ctrl+D favorito · Ctrl+H historial · Ctrl+J descargas\n  Ctrl+, ajustes · Ctrl+Mayús+N ventana privada",
+            "Uso:\n  vela [url o búsqueda...]\n  vela --private [url...]\n  vela --profile <id> [url...]\n\nOpciones:\n  -p, --private     Abre una ventana privada aislada\n  --profile <id>    Abre un perfil concreto (ver panel Perfiles)\n  -V, --version     Muestra la versión\n  -h, --help        Muestra esta ayuda\n\nAtajos:\n  Ctrl+T nueva pestaña · Ctrl+W cerrar · Ctrl+L dirección\n  Ctrl+K comandos · Ctrl+F buscar · Ctrl+Shift+T recuperar pestaña\n  Ctrl+D favorito · Ctrl+H historial · Ctrl+J descargas\n  Ctrl+, ajustes · Ctrl+Mayús+N ventana privada",
         );
         return;
     }
@@ -61,7 +73,7 @@ fn main() {
         );
         return;
     }
-    if let Err(err) = run_gui(opts.private, opts.urls) {
+    if let Err(err) = run_gui(opts.private, opts.profile, opts.urls) {
         eprintln!("[vela] error fatal: {err}");
         show_message("Vela no pudo iniciar", &err);
     }

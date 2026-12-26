@@ -73,7 +73,15 @@
   const state = {
     tabs,
     activeTabId: 1,
-    settings: { theme, accent, search_engine: 'ddg', shield_enabled: true, strict_tracking: true, restore_session: true, strip_tracking: true, shield_exceptions: [] },
+    settings: { theme, accent, search_engine: 'ddg', shield_enabled: true, strict_tracking: true, restore_session: true, send_dnt: true, https_only: false, show_top_sites: true, show_newtab_stats: true, newtab_style: params.get('newtab') || 'editorial', animations: true, suggest_tabs: true, suggest_bookmarks: true, suggest_history: true, suggest_sites: true, download_dir: '', shield_exceptions: [] },
+    profiles: [
+      { id: 'default', name: 'Principal', color: 'amber', emoji: '✦', created_at: now - 86400 * 30 },
+      { id: 'trabajo', name: 'Trabajo', color: 'sky', emoji: '💼', created_at: now - 86400 * 12 },
+      { id: 'estudios', name: 'Estudios', color: 'mint', emoji: '📚', created_at: now - 86400 * 4 }
+    ],
+    activeProfileId: 'default',
+    canManageProfiles: true,
+    downloadDirEffective: 'C:\\Users\\reyes\\Downloads',
     bookmarks,
     downloads,
     topSites,
@@ -138,6 +146,10 @@
             window.__vela.onCommand('open_panel', { panel: 'shortcuts' });
           } else if (view === 'about') {
             window.__vela.onCommand('open_panel', { panel: 'about' });
+          } else if (view === 'profiles') {
+            window.__vela.onCommand('open_panel', { panel: 'profiles' });
+          } else if (view === 'import') {
+            window.__vela.onCommand('open_panel', { panel: 'import' });
           } else if (view === 'find') {
             window.__vela.onCommand('focus_find', {});
             setTimeout(() => {
@@ -151,6 +163,23 @@
       }
       if (msg.cmd === 'overlay') { pushState({ overlayOpen: !!msg.open, full: !!msg.open || !isPage || state.tabs.find(t => t.id === state.activeTabId)?.url === '' }); return; }
       if (msg.cmd === 'get_history') { window.__vela.onHistory(history); return; }
+      if (msg.cmd === 'get_import_sources') {
+        window.__vela.onImportSources([
+          { id: 'chrome::Default', browser: 'chrome', browser_name: 'Google Chrome', profile: 'Principal', bookmarks: 48, history: 1263 },
+          { id: 'edge::Default', browser: 'edge', browser_name: 'Microsoft Edge', profile: 'Principal', bookmarks: 17, history: 342 },
+          { id: 'firefox::abc.default-release', browser: 'firefox', browser_name: 'Mozilla Firefox', profile: 'Principal', bookmarks: 9, history: 187 }
+        ]);
+        return;
+      }
+      if (msg.cmd === 'import_source') {
+        const id = msg.id || 'html';
+        setTimeout(() => {
+          window.__vela.onImportDone({ id, bookmarks_added: 12, history_added: 120, skipped: 8, message: '12 favoritos y 120 páginas de historial importados (8 ya existían).' });
+          window.__vela.onEvent({ type: 'toast', message: '12 favoritos y 120 páginas de historial importados (8 ya existían).', tone: 'success' });
+        }, 500);
+        return;
+      }
+      if (msg.cmd === 'get_profiles') { pushState(); return; }
       if (msg.cmd === 'update_settings') { Object.assign(state.settings, msg.patch || {}); pushState(); return; }
       if (msg.cmd === 'toggle_site_shield') { state.shield.siteException = !state.shield.siteException; pushState(); return; }
       if (msg.cmd === 'navigate') { console.log('mock navigate', msg.text); return; }

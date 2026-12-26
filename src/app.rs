@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -14,11 +15,13 @@ use wry::{
     WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-use crate::privacy::{self, GlobalPrivacy, TabPrivacy};
+use crate::import::{self, ImportDone, ImportSource};
+use crate::privacy::{self, is_upgradable_http, GlobalPrivacy, TabPrivacy};
 use crate::scripts;
 use crate::store::{
     self, add_history, is_restorable_url, top_sites, update_history_favicon, update_history_title,
-    Bookmark, DownloadItem, HistoryEntry, Session, Settings, Stats, Storage,
+    Bookmark, DownloadItem, HistoryEntry, Profile, ProfileRegistry, Session, Settings, Stats,
+    Storage,
 };
 use crate::urls::{
     self, clean_url, engine_by_id, extract_filename, host_of, is_site_exception, is_web_url,
@@ -66,6 +69,10 @@ pub enum AppEvent {
         kind: String,
     },
     OpenExternal {
+        url: String,
+    },
+    HttpsUpgrade {
+        tab_id: u64,
         url: String,
     },
 }
@@ -121,6 +128,9 @@ pub struct App {
     pub storage: Storage,
     pub private: bool,
     pub settings: Settings,
+    pub profiles: Vec<Profile>,
+    pub profile_id: String,
+    pub download_dir: Arc<Mutex<PathBuf>>,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub downloads: Vec<DownloadItem>,
@@ -198,9 +208,10 @@ impl App {
         window: &Window,
         proxy: EventLoopProxy<AppEvent>,
         private: bool,
+        profile: Option<String>,
         initial_urls: Vec<String>,
     ) -> Result<Self, String> {
-        let storage = Storage::open(private);
+        let storage = Storage::open(private, profile.as_deref());
         let settings = if private {
             Settings::default()
         } else {
@@ -231,7 +242,18 @@ impl App {
         let scale_factor = window.scale_factor();
         let dark = resolve_dark(&settings.theme, window);
         let token = random_token();
-        let global_privacy = Arc::new(GlobalPrivacy::new(settings.shield_enabled));
+        let global_privacy = Arc::new(GlobalPrivacy::new(
+            settings.shield_enabled,
+            settings.send_dnt,
+            settings.https_only,
+        ));
+        let download_dir = Arc::new(Mutex::new(store::resolve_download_dir(&settings)));
+        let (profiles, profile_id) = if private {
+            (Vec::new(), "private".to_string())
+        } else {
+            let registry = store::load_registry_at(&storage.global_root);
+            (registry.profiles, storage.profile_id.clone())
+        };
 
         let mut context = WebContext::new(Some(storage.profile_dir()));
 
@@ -309,6 +331,9 @@ impl App {
             storage,
             private,
             settings,
+            profiles,
+            profile_id,
+            download_dir,
             bookmarks,
             history,
             downloads,
@@ -333,6 +358,17 @@ impl App {
             quitting: false,
         };
         Ok(app)
+    }
+
+    /// Título de la ventana según el modo y el perfil activo.
+    pub fn window_title(&self) -> String {
+        if self.private {
+            return "Vela · Ventana privada".into();
+        }
+        match self.profiles.iter().find(|p| p.id == self.profile_id) {
+            Some(p) if !(p.id == "default" && p.name == "Principal") => format!("Vela — {}", p.name),
+            _ => "Vela".into(),
+        }
     }
 
     /// Crea el WebView de la pestaña activa si aún no existe y ajusta el layout.
@@ -489,6 +525,8 @@ impl App {
         let url = self.tabs[idx].url.clone();
         let tab_priv = self.tabs[idx].privacy.clone();
         let global = self.global_privacy.clone();
+        let global_nav = self.global_privacy.clone();
+        let dl_dir_state = self.download_dir.clone();
         let token = self.token.clone();
         let proxy = self.proxy.clone();
         let dark = resolve_dark(&self.settings.theme, window);
@@ -519,6 +557,17 @@ impl App {
             .with_general_autofill_enabled(false)
             .with_initialization_script(&init_script)
             .with_navigation_handler(move |nav_url: String| {
+                if nav_url.starts_with("http://")
+                    && global_nav.https_only.load(Ordering::Relaxed)
+                {
+                    if let Some(upgraded) = is_upgradable_http(&nav_url) {
+                        let _ = proxy_nav.send_event(AppEvent::HttpsUpgrade {
+                            tab_id,
+                            url: upgraded,
+                        });
+                        return false;
+                    }
+                }
                 if nav_url.starts_with("http://")
                     || nav_url.starts_with("https://")
                     || nav_url.starts_with("file://")
@@ -562,7 +611,10 @@ impl App {
                     .map(store::sanitize_filename)
                     .filter(|s| !s.is_empty() && s != "descarga");
                 let filename = suggested.unwrap_or_else(|| extract_filename(&dl_url));
-                let dir = store::downloads_dir();
+                let dir = dl_dir_state
+                    .lock()
+                    .map(|d| d.clone())
+                    .unwrap_or_else(|_| store::downloads_dir());
                 let _ = fs::create_dir_all(&dir);
                 let path = store::unique_path(&dir, &filename);
                 *destination = path.clone();
@@ -697,10 +749,19 @@ impl App {
             })
             .unwrap_or_default();
         let full = self.full_chrome();
+        let download_dir_effective = self
+            .download_dir
+            .lock()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_default();
         json!({
             "tabs": tabs,
             "activeTabId": active_id,
             "settings": &self.settings,
+            "profiles": &self.profiles,
+            "activeProfileId": &self.profile_id,
+            "canManageProfiles": !self.private,
+            "downloadDirEffective": download_dir_effective,
             "bookmarks": &self.bookmarks,
             "downloads": downloads,
             "topSites": top,
@@ -1132,14 +1193,387 @@ impl App {
         }
     }
 
-    fn open_private_window(&self) {
-        match std::env::current_exe() {
-            Ok(exe) => {
-                if let Err(err) = std::process::Command::new(exe).arg("--private").spawn() {
-                    self.toast(&format!("No se pudo abrir la ventana privada: {err}"), "error");
-                }
+    fn spawn_vela(&self, args: &[String]) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        // En pruebas locales con anfitrión Python, el proceso actual es pythonw.exe:
+        // VELA_HOST_SCRIPT apunta al host que debe relanzarse con los mismos args.
+        if let Ok(script) = std::env::var("VELA_HOST_SCRIPT") {
+            let script = script.trim();
+            if !script.is_empty() {
+                cmd.arg(script);
             }
-            Err(err) => self.toast(&format!("No se pudo abrir la ventana privada: {err}"), "error"),
+        }
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn open_private_window(&self) {
+        if let Err(err) = self.spawn_vela(&["--private".to_string()]) {
+            self.toast(&format!("No se pudo abrir la ventana privada: {err}"), "error");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Perfiles
+    // -----------------------------------------------------------------------
+
+    fn registry(&self) -> ProfileRegistry {
+        store::load_registry_at(&self.storage.global_root)
+    }
+
+    fn save_registry(&self, reg: &ProfileRegistry) -> bool {
+        store::save_registry_at(&self.storage.global_root, reg)
+    }
+
+    fn clean_profile_fields(name: &str, emoji: &str, color: &str) -> Result<(String, String, String), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("El perfil necesita un nombre.".into());
+        }
+        if name.chars().count() > 36 {
+            return Err("El nombre del perfil es demasiado largo (máx. 36).".into());
+        }
+        let emoji: String = emoji.trim().chars().take(4).collect();
+        let emoji = if emoji.is_empty() { "✦".to_string() } else { emoji };
+        let color = if store::PROFILE_COLORS.contains(&color) { color } else { "amber" };
+        Ok((name.to_string(), emoji, color.to_string()))
+    }
+
+    fn create_profile(&mut self, name: &str, emoji: &str, color: &str) {
+        if self.private {
+            self.toast("Los perfiles no están disponibles en ventanas privadas.", "info");
+            return;
+        }
+        let (name, emoji, color) = match Self::clean_profile_fields(name, emoji, color) {
+            Ok(v) => v,
+            Err(e) => { self.toast(&e, "warn"); return; }
+        };
+        let mut reg = self.registry();
+        if reg.profiles.len() >= 12 {
+            self.toast("Puedes tener como máximo 12 perfiles.", "warn");
+            return;
+        }
+        if reg.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+            self.toast("Ya existe un perfil con ese nombre.", "warn");
+            return;
+        }
+        let id = store::profile_slug(&self.storage.global_root, &name);
+        let dir = self.storage.global_root.join("profiles").join(&id);
+        if fs::create_dir_all(&dir).is_err() {
+            self.toast("No se pudo crear la carpeta del perfil.", "error");
+            return;
+        }
+        reg.profiles.push(Profile {
+            id: id.clone(),
+            name,
+            color,
+            emoji,
+            created_at: store::now_secs(),
+        });
+        if !self.save_registry(&reg) {
+            let _ = fs::remove_dir_all(&dir);
+            self.toast("No se pudo guardar el perfil.", "error");
+            return;
+        }
+        match self.spawn_vela(&["--profile".to_string(), id.clone()]) {
+            Ok(_) => {
+                self.profiles = reg.profiles;
+                self.quitting = true;
+            }
+            Err(err) => {
+                reg.profiles.retain(|p| p.id != id);
+                self.save_registry(&reg);
+                let _ = fs::remove_dir_all(&dir);
+                self.toast(&format!("No se pudo abrir el perfil nuevo: {err}"), "error");
+            }
+        }
+    }
+
+    fn switch_profile(&mut self, id: &str) {
+        if self.private {
+            self.toast("Los perfiles no están disponibles en ventanas privadas.", "info");
+            return;
+        }
+        if id == self.profile_id {
+            self.toast("Ya estás usando este perfil.", "info");
+            return;
+        }
+        let mut reg = self.registry();
+        if !reg.profiles.iter().any(|p| p.id == id) {
+            self.toast("Ese perfil ya no existe.", "error");
+            return;
+        }
+        let previous = reg.active.clone();
+        reg.active = id.to_string();
+        if !self.save_registry(&reg) {
+            self.toast("No se pudo cambiar de perfil.", "error");
+            return;
+        }
+        if let Err(err) = self.spawn_vela(&["--profile".to_string(), id.to_string()]) {
+            reg.active = previous;
+            self.save_registry(&reg);
+            self.toast(&format!("No se pudo abrir el otro perfil: {err}"), "error");
+            return;
+        }
+        self.quitting = true;
+    }
+
+    fn update_profile(&mut self, id: &str, name: &str, emoji: &str, color: &str, window: &Window) {
+        let (name, emoji, color) = match Self::clean_profile_fields(name, emoji, color) {
+            Ok(v) => v,
+            Err(e) => { self.toast(&e, "warn"); return; }
+        };
+        let mut reg = self.registry();
+        if reg.profiles.iter().any(|p| p.id != id && p.name.eq_ignore_ascii_case(&name)) {
+            self.toast("Ya existe otro perfil con ese nombre.", "warn");
+            return;
+        }
+        let Some(profile) = reg.profiles.iter_mut().find(|p| p.id == id) else {
+            self.toast("Ese perfil ya no existe.", "error");
+            return;
+        };
+        profile.name = name;
+        profile.emoji = emoji;
+        profile.color = color;
+        if !self.save_registry(&reg) {
+            self.toast("No se pudo guardar el perfil.", "error");
+            return;
+        }
+        self.profiles = reg.profiles;
+        if id == self.profile_id {
+            window.set_title(&self.window_title());
+        }
+        self.push_state();
+        self.toast("Perfil actualizado.", "success");
+    }
+
+    fn delete_profile(&mut self, id: &str) {
+        if self.private {
+            return;
+        }
+        if id == self.profile_id {
+            self.toast("No puedes eliminar el perfil que estás usando.", "warn");
+            return;
+        }
+        let mut reg = self.registry();
+        if reg.profiles.len() <= 1 {
+            self.toast("Debe quedar al menos un perfil.", "warn");
+            return;
+        }
+        if !reg.profiles.iter().any(|p| p.id == id) {
+            return;
+        }
+        let dir = self.storage.global_root.join("profiles").join(id);
+        if dir.exists() {
+            if let Err(err) = fs::remove_dir_all(&dir) {
+                self.toast(&format!("No se pudo borrar el perfil (¿está abierto en otra ventana?): {err}"), "error");
+                return;
+            }
+        }
+        reg.profiles.retain(|p| p.id != id);
+        if reg.active == id {
+            reg.active = self.profile_id.clone();
+        }
+        if !self.save_registry(&reg) {
+            self.toast("No se pudo actualizar la lista de perfiles.", "error");
+            return;
+        }
+        self.profiles = reg.profiles;
+        self.push_state();
+        self.toast("Perfil eliminado.", "success");
+    }
+
+    // -----------------------------------------------------------------------
+    // Importación desde otros navegadores
+    // -----------------------------------------------------------------------
+
+    fn send_import_sources(&self) {
+        let sources: Vec<ImportSource> = import::detect_sources();
+        self.call_chrome("onImportSources", &json!(sources));
+    }
+
+    fn import_source(&mut self, id: &str) {
+        match import::load_payload(id) {
+            Ok(payload) => {
+                let done = self.merge_import(id, payload);
+                self.finish_import(done);
+            }
+            Err(err) => self.toast(&err, "error"),
+        }
+    }
+
+    fn import_html_file(&mut self, path: PathBuf) {
+        let label = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("favoritos.html")
+            .to_string();
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let bookmarks = import::parse_bookmarks_html(&text);
+                let payload = import::Payload { bookmarks, history: Vec::new() };
+                let mut done = self.merge_import("html", payload);
+                done.message = format!(
+                    "{} favoritos importados de «{}» ({} ya existían).",
+                    done.bookmarks_added, label, done.skipped
+                );
+                self.finish_import(done);
+            }
+            Err(err) => self.toast(&format!("No se pudo leer el archivo: {err}"), "error"),
+        }
+    }
+
+    fn merge_import(&mut self, id: &str, payload: import::Payload) -> ImportDone {
+        let now = store::now_secs();
+        let mut bookmarks_added = 0usize;
+        let mut history_added = 0usize;
+        let mut skipped = 0usize;
+        let mut history_changed = false;
+
+        for seed in payload.bookmarks {
+            let url = clean_url(&seed.url);
+            if !is_web_url(&url) {
+                skipped += 1;
+                continue;
+            }
+            if self.bookmarks.iter().any(|b| b.url == url) {
+                skipped += 1;
+                continue;
+            }
+            let title = if seed.title.trim().is_empty() {
+                title_from_url(&url)
+            } else {
+                seed.title.trim().to_string()
+            };
+            self.bookmarks.push(Bookmark {
+                id: store::new_id("b"),
+                title,
+                url,
+                added_at: now,
+            });
+            bookmarks_added += 1;
+        }
+
+        for seed in payload.history {
+            let url = clean_url(&seed.url);
+            if !is_web_url(&url) {
+                skipped += 1;
+                continue;
+            }
+            let title = if seed.title.trim().is_empty() {
+                title_from_url(&url)
+            } else {
+                seed.title.trim().to_string()
+            };
+            let visited_at = if seed.visited_at > 0 { seed.visited_at } else { now };
+            let visits = seed.visit_count.max(1);
+            if let Some(entry) = self.history.iter_mut().find(|h| h.url == url) {
+                let newer_time = visited_at > entry.visited_at;
+                let more_visits = visits > entry.visit_count;
+                if newer_time {
+                    entry.visited_at = visited_at;
+                }
+                if more_visits {
+                    entry.visit_count = visits;
+                }
+                if entry.title.trim().is_empty() || entry.title == entry.url {
+                    entry.title = title;
+                    history_changed = true;
+                }
+                if newer_time || more_visits {
+                    history_changed = true;
+                }
+                skipped += 1;
+            } else {
+                self.history.push(HistoryEntry {
+                    id: store::new_id("h"),
+                    title,
+                    url,
+                    favicon: None,
+                    visited_at,
+                    visit_count: visits,
+                });
+                history_added += 1;
+                history_changed = true;
+            }
+        }
+
+        if bookmarks_added > 0 {
+            self.storage.save_bookmarks(&self.bookmarks);
+        }
+        if history_changed {
+            self.history.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+            self.history.truncate(2500);
+            self.history_rev = self.history_rev.wrapping_add(1);
+            self.dirty_history = true;
+        }
+        let _ = now;
+        ImportDone {
+            id: id.to_string(),
+            bookmarks_added,
+            history_added,
+            skipped,
+            message: format!(
+                "{} favoritos y {} páginas de historial importados ({} ya existían).",
+                bookmarks_added, history_added, skipped
+            ),
+        }
+    }
+
+    fn finish_import(&mut self, done: ImportDone) {
+        self.flush_dirty();
+        if self.overlay_open {
+            self.send_history();
+        }
+        self.push_state();
+        self.call_chrome("onImportDone", &json!(done));
+        if done.bookmarks_added > 0 || done.history_added > 0 {
+            self.toast(&done.message, "success");
+        } else {
+            self.toast("No había datos nuevos que importar.", "info");
+        }
+    }
+
+    fn choose_import_file(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("Favoritos HTML", &["html", "htm"])
+            .set_title("Elegir favoritos exportados (.html)")
+            .pick_file();
+        if let Some(path) = picked {
+            self.import_html_file(path);
+        }
+    }
+
+    fn choose_download_dir(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Elegir carpeta de descargas")
+            .pick_folder();
+        if let Some(dir) = picked {
+            self.settings.download_dir = dir.to_string_lossy().to_string();
+            self.apply_download_dir();
+            self.storage.save_settings(&self.settings);
+            self.push_state();
+            self.toast("Carpeta de descargas actualizada.", "success");
+        }
+    }
+
+    fn reset_download_dir(&mut self) {
+        self.settings.download_dir.clear();
+        self.apply_download_dir();
+        self.storage.save_settings(&self.settings);
+        self.push_state();
+        self.toast("Se usará la carpeta Descargas del sistema.", "info");
+    }
+
+    fn apply_download_dir(&self) {
+        if let Ok(mut guard) = self.download_dir.lock() {
+            *guard = store::resolve_download_dir(&self.settings);
         }
     }
 
@@ -1196,12 +1630,42 @@ impl App {
                     self.settings.search_engine = v.to_string();
                 }
             }
-            for key in ["shield_enabled", "strict_tracking", "restore_session"] {
+            if let Some(v) = obj.get("newtab_style").and_then(Value::as_str) {
+                if matches!(v, "editorial" | "minimal") {
+                    self.settings.newtab_style = v.to_string();
+                }
+            }
+            if let Some(v) = obj.get("download_dir").and_then(Value::as_str) {
+                self.settings.download_dir = v.trim().to_string();
+            }
+            for key in [
+                "shield_enabled",
+                "strict_tracking",
+                "restore_session",
+                "send_dnt",
+                "https_only",
+                "show_top_sites",
+                "show_newtab_stats",
+                "animations",
+                "suggest_tabs",
+                "suggest_bookmarks",
+                "suggest_history",
+                "suggest_sites",
+            ] {
                 if let Some(v) = obj.get(key).and_then(Value::as_bool) {
                     match key {
                         "shield_enabled" => self.settings.shield_enabled = v,
                         "strict_tracking" => self.settings.strict_tracking = v,
                         "restore_session" => self.settings.restore_session = v,
+                        "send_dnt" => self.settings.send_dnt = v,
+                        "https_only" => self.settings.https_only = v,
+                        "show_top_sites" => self.settings.show_top_sites = v,
+                        "show_newtab_stats" => self.settings.show_newtab_stats = v,
+                        "animations" => self.settings.animations = v,
+                        "suggest_tabs" => self.settings.suggest_tabs = v,
+                        "suggest_bookmarks" => self.settings.suggest_bookmarks = v,
+                        "suggest_history" => self.settings.suggest_history = v,
+                        "suggest_sites" => self.settings.suggest_sites = v,
                         _ => {}
                     }
                 }
@@ -1212,6 +1676,13 @@ impl App {
         self.global_privacy
             .enabled
             .store(self.settings.shield_enabled, Ordering::Relaxed);
+        self.global_privacy
+            .send_dnt
+            .store(self.settings.send_dnt, Ordering::Relaxed);
+        self.global_privacy
+            .https_only
+            .store(self.settings.https_only, Ordering::Relaxed);
+        self.apply_download_dir();
 
         if changed_theme {
             let dark = resolve_dark(&self.settings.theme, window);
@@ -1231,6 +1702,36 @@ impl App {
         self.sync_shield_flags();
         self.dirty_session = true;
         self.push_state();
+    }
+
+    fn reset_settings(&mut self, window: &Window) {
+        self.settings = Settings::default();
+        self.storage.save_settings(&self.settings);
+        self.global_privacy
+            .enabled
+            .store(self.settings.shield_enabled, Ordering::Relaxed);
+        self.global_privacy
+            .send_dnt
+            .store(self.settings.send_dnt, Ordering::Relaxed);
+        self.global_privacy
+            .https_only
+            .store(self.settings.https_only, Ordering::Relaxed);
+        self.apply_download_dir();
+        let dark = resolve_dark(&self.settings.theme, window);
+        window.set_theme(tao_theme(&self.settings.theme));
+        let _ = self.chrome.set_theme(wry_theme(dark));
+        let _ = self.chrome.set_background_color(bg_rgba(dark));
+        for tab in &self.tabs {
+            if let Some(wv) = &tab.webview {
+                let _ = wv.set_theme(wry_theme(dark));
+                let _ = wv.set_background_color(bg_rgba(dark));
+            }
+        }
+        let _ = privacy::apply_tracking_prevention(&self.chrome, self.settings.strict_tracking);
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.push_state();
+        self.toast("Ajustes restablecidos a los valores de fábrica.", "success");
     }
 
     fn set_find_open(&mut self, window: &Window, open: bool) {
@@ -1346,6 +1847,17 @@ impl App {
             }
             AppEvent::OpenExternal { url } => {
                 self.open_external(&url);
+            }
+            AppEvent::HttpsUpgrade { tab_id, url } => {
+                if let Some(idx) = self.tab_index(tab_id) {
+                    if let Some(wv) = &self.tabs[idx].webview {
+                        let _ = wv.load_url(&url);
+                    }
+                    self.tabs[idx].url = url;
+                    self.tabs[idx].loading = true;
+                    self.dirty_session = true;
+                    self.push_state();
+                }
             }
         }
     }
@@ -1594,6 +2106,8 @@ impl App {
             "clear_data" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "settings", "section": "privacy" })),
             "shield" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shield" })),
             "shortcuts" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shortcuts" })),
+            "profiles" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "profiles" })),
+            "import" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "import" })),
             "find" => self.open_find(window),
             "find_next" => {
                 if self.find_open {
@@ -1812,6 +2326,40 @@ impl App {
             "update_settings" => {
                 if let Some(patch) = value.get("patch") {
                     self.update_settings(patch, window);
+                }
+            }
+            "reset_settings" => self.reset_settings(window),
+            "choose_download_dir" => self.choose_download_dir(),
+            "reset_download_dir" => self.reset_download_dir(),
+            "get_import_sources" => self.send_import_sources(),
+            "import_source" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    self.import_source(id);
+                }
+            }
+            "choose_import_file" => self.choose_import_file(),
+            "get_profiles" => self.push_state(),
+            "create_profile" => {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("");
+                let emoji = value.get("emoji").and_then(Value::as_str).unwrap_or("✦");
+                let color = value.get("color").and_then(Value::as_str).unwrap_or("amber");
+                self.create_profile(name, emoji, color);
+            }
+            "update_profile" => {
+                let id = value.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("");
+                let emoji = value.get("emoji").and_then(Value::as_str).unwrap_or("✦");
+                let color = value.get("color").and_then(Value::as_str).unwrap_or("amber");
+                self.update_profile(id, name, emoji, color, window);
+            }
+            "delete_profile" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    self.delete_profile(id);
+                }
+            }
+            "switch_profile" => {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    self.switch_profile(id);
                 }
             }
             "open_private" => self.open_private_window(),
