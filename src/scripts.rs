@@ -70,14 +70,15 @@ pub fn serve_profile_bg(path: &std::path::Path) -> Response<Cow<'static, [u8]>> 
     } else {
         return resp(415, "text/plain; charset=utf-8", "no-store", b"Formato no soportado");
     };
-    Response::builder()
+    let response: Response<Cow<'static, [u8]>> = Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", content_type)
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
         .body(Cow::Owned(data))
-        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[])))
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[])));
+    response
 }
 
 /// Sirve la interfaz embebida en el ejecutable a través del protocolo `vela://`.

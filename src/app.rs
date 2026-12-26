@@ -32,6 +32,7 @@ use crate::updater::{
 };
 
 pub const HEADER_H: f64 = 86.0;
+pub const BOOKMARKS_H: f64 = 34.0;
 pub const FIND_H: f64 = 46.0;
 
 #[derive(Debug, Clone)]
@@ -532,7 +533,8 @@ impl App {
     }
 
     fn header_px(&self) -> i32 {
-        (HEADER_H * self.scale_factor).round() as i32
+        let bar = if self.settings.show_bookmarks_bar { BOOKMARKS_H } else { 0.0 };
+        ((HEADER_H + bar) * self.scale_factor).round() as i32
     }
 
     fn find_px(&self) -> i32 {
@@ -2131,6 +2133,7 @@ impl App {
                 "https_only",
                 "show_top_sites",
                 "show_newtab_stats",
+                "show_bookmarks_bar",
                 "newtab_bg_animated",
                 "new_tab_after_current",
                 "alt_tab_tabs",
@@ -2150,6 +2153,7 @@ impl App {
                         "https_only" => self.settings.https_only = v,
                         "show_top_sites" => self.settings.show_top_sites = v,
                         "show_newtab_stats" => self.settings.show_newtab_stats = v,
+                        "show_bookmarks_bar" => self.settings.show_bookmarks_bar = v,
                         "newtab_bg_animated" => self.settings.newtab_bg_animated = v,
                         "new_tab_after_current" => self.settings.new_tab_after_current = v,
                         "alt_tab_tabs" => self.settings.alt_tab_tabs = v,

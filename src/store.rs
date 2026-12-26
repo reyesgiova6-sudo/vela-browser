@@ -64,6 +64,8 @@ pub struct Settings {
     pub show_newtab_stats: bool,
     /// "editorial" | "minimal"
     pub newtab_style: String,
+    /// Muestra la barra de favoritos bajo la barra de direcciones.
+    pub show_bookmarks_bar: bool,
     /// Fondo de la nueva pestaña: "default" | "aurora" | "waves" | "particles" | "stars" | "grid" | "image"
     pub newtab_bg: String,
     /// Animar los fondos de la nueva pestaña.
@@ -103,6 +105,7 @@ impl Default for Settings {
             show_top_sites: true,
             show_newtab_stats: true,
             newtab_style: "editorial".into(),
+            show_bookmarks_bar: true,
             newtab_bg: "default".into(),
             newtab_bg_animated: true,
             newtab_bg_dim: 25,

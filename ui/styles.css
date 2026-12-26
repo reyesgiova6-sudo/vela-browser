@@ -1797,3 +1797,40 @@ html[data-bg-anim="off"] .newtab-bg .grid-floor { animation-play-state: paused !
   .range-row { flex-wrap: wrap; }
   .range-row input[type="range"] { width: 100%; }
 }
+
+/* --- Barra de favoritos bajo la barra de direcciones --------------------- */
+.bookmarks-bar {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 12px 6px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.bookmarks-bar::-webkit-scrollbar { display: none; }
+.bm-bar-item {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 200px;
+  padding: 0 9px 0 6px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: -.005em;
+  transition: background .12s, color .12s;
+}
+.bm-bar-item:hover { background: var(--hover); color: var(--ink); }
+.bm-bar-fav { width: 16px !important; height: 16px !important; border-radius: 5px; font-size: 9px; }
+.bm-bar-fav .fav-img { border-radius: 4px; }
+.bm-bar-fav .fav-logo { width: 10px; height: 10px; }
+.bm-bar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.bm-bar-empty { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+.bm-bar-empty > span { display: inline-flex; align-items: center; gap: 5px; }
+.bm-bar-empty .icon { width: 13px; height: 13px; }

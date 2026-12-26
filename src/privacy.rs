@@ -295,11 +295,11 @@ pub fn watch_fullscreen(
                 let Some(sender) = sender else {
                     return Ok(());
                 };
-                let mut full: BOOL = 0;
+                let mut full = BOOL(0);
                 let _ = sender.ContainsFullScreenElement(&mut full);
                 let _ = proxy.send_event(AppEvent::FullScreenChanged {
                     tab_id,
-                    fullscreen: full != 0,
+                    fullscreen: full.as_bool(),
                 });
                 Ok(())
             })),

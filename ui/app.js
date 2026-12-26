@@ -57,6 +57,7 @@
       theme: 'dark', accent: 'amber', search_engine: 'ddg', shield_enabled: true,
       strict_tracking: true, restore_session: true, send_dnt: true, https_only: false,
       show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial',
+      show_bookmarks_bar: true,
       newtab_bg: 'default', newtab_bg_animated: true, newtab_bg_dim: 25,
       new_tab_after_current: false, alt_tab_tabs: false, animations: true,
       suggest_tabs: true, suggest_bookmarks: true, suggest_history: true, suggest_sites: true,
@@ -140,6 +141,7 @@
     downloadsBtn: $('#downloadsBtn'), dlDot: $('#dlDot'), bookmarksBtn: $('#bookmarksBtn'),
     profileBtn: $('#profileBtn'), profileEmoji: $('#profileEmoji'), menuBtn: $('#menuBtn'),
     findbar: $('#findbar'), findInput: $('#findInput'), findCount: $('#findCount'),
+    bookmarksBar: $('#bookmarksBar'),
     findPrevBtn: $('#findPrevBtn'), findNextBtn: $('#findNextBtn'), findCloseBtn: $('#findCloseBtn'),
     newtabBadge: $('#newtabBadge'), newtabBadgeText: $('#newtabBadgeText'), newtabEyebrow: $('#newtabEyebrow'),
     newtabTitle: $('#newtabTitle'), newtabSubtitle: $('#newtabSubtitle'), newtabInput: $('#newtabInput'),
@@ -667,6 +669,26 @@
       }
       startBgLoop();
     }
+  }
+
+  function renderBookmarksBar() {
+    if (!els.bookmarksBar) return;
+    const show = state.settings.show_bookmarks_bar !== false;
+    els.bookmarksBar.hidden = !show;
+    if (!show) {
+      els.bookmarksBar.innerHTML = '';
+      return;
+    }
+    const list = Array.isArray(state.bookmarks) ? state.bookmarks : [];
+    if (!list.length) {
+      els.bookmarksBar.innerHTML = `<span class="bm-bar-empty">${icon('star')}<span>Añade tus favoritos con <kbd>Ctrl</kbd> <kbd>D</kbd> y aparecerán aquí para abrirlos con un clic.</span></span>`;
+      return;
+    }
+    els.bookmarksBar.innerHTML = list.slice(0, 60).map((b) => {
+      const title = String(b.title || hostOf(b.url) || b.url || '').trim() || b.url;
+      return `<button class="bm-bar-item" type="button" data-bm-url="${esc(b.url)}" title="${esc(title)} — ${esc(b.url)}">${favHtml(b, 'bm-bar-fav')}<span class="bm-bar-title">${esc(title)}</span></button>`;
+    }).join('');
+    hydrateFavicons(els.bookmarksBar);
   }
 
   function renderFindbar() {
@@ -1334,6 +1356,7 @@
         </div>
         <div class="settings-divider"></div>
         ${toggleRow('animations', 'Animaciones de interfaz', 'Transiciones suaves en paneles, pestañas y botones. Desactívalas si prefieres una respuesta instantánea.')}
+        ${toggleRow('show_bookmarks_bar', 'Barra de favoritos', 'Muestra tus favoritos debajo de la barra de direcciones para abrirlos con un clic. Ctrl+clic o clic central los abre en una pestaña nueva.')}
       </section>
 
       <section class="setting-card">
@@ -2298,6 +2321,26 @@
   // ---------------------------------------------------------------------------
   // Eventos de la interfaz
   // ---------------------------------------------------------------------------
+  // Barra de favoritos
+  if (els.bookmarksBar) {
+    els.bookmarksBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bm-url]');
+      if (!btn) return;
+      const url = btn.dataset.bmUrl || '';
+      if (!url) return;
+      if (e.ctrlKey || e.metaKey) ipc({ cmd: 'new_tab', url, activate: false });
+      else if (e.shiftKey) ipc({ cmd: 'new_tab', url, activate: true });
+      else ipc({ cmd: 'navigate', text: url });
+    });
+    els.bookmarksBar.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      const btn = e.target.closest('[data-bm-url]');
+      if (!btn || !btn.dataset.bmUrl) return;
+      e.preventDefault();
+      ipc({ cmd: 'new_tab', url: btn.dataset.bmUrl, activate: false });
+    });
+  }
+
   // Pestañas
   els.tabs.addEventListener('click', (e) => {
     const closeBtn = e.target.closest('[data-close-tab]');
@@ -2660,6 +2703,7 @@
     applyTheme();
     renderTabs();
     renderToolbar(true);
+    renderBookmarksBar();
     renderNewtab();
     renderFindbar();
     renderSwitcher();
@@ -2695,6 +2739,7 @@
 
     renderTabs();
     renderToolbar(activeChanged || !ui.overlay);
+    renderBookmarksBar();
     renderNewtab();
     renderFindbar();
     renderSwitcher();
