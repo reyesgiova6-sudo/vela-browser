@@ -64,6 +64,8 @@ pub fn run_gui(
         .map_err(|e| format!("No se pudo crear la ventana: {e}"))?;
 
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "windows")]
+    alt_tab_hook::install(&window, proxy.clone());
     let mut app = App::new(&window, proxy, private, profile, initial_urls)?;
     window.set_title(&app.window_title());
     window.set_theme(match app.settings.theme.as_str() {
@@ -117,6 +119,79 @@ pub fn run_gui(
             _ => {}
         }
     });
+}
+
+/// Gancho de teclado para el ajuste experimental «Alt+Tab cambia de pestaña».
+///
+/// Se instala en el hilo principal (el del bucle de mensajes de tao) y solo
+/// intercepta Alt+Tab cuando la ventana de Vela está en primer plano, el ajuste
+/// está activo y hay más de una pestaña. Con el ajuste desactivado (por
+/// defecto) no altera el Alt+Tab normal de Windows.
+#[cfg(target_os = "windows")]
+mod alt_tab_hook {
+    use std::cell::RefCell;
+
+    use tao::event_loop::EventLoopProxy;
+    use tao::platform::windows::WindowExtWindows;
+    use tao::window::Window;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT, VK_TAB,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetForegroundWindow, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT,
+        WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    };
+
+    use crate::app::{alt_tab_armed, AppEvent};
+
+    thread_local! {
+        static CONTEXT: RefCell<Option<(EventLoopProxy<AppEvent>, isize)>> = const { RefCell::new(None) };
+        static HOOK: RefCell<Option<HHOOK>> = const { RefCell::new(None) };
+    }
+
+    fn key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+        unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
+    }
+
+    unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && alt_tab_armed() {
+            let down = wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN;
+            if down && lparam.0 != 0 {
+                let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+                if kb.vkCode == VK_TAB.0 as u32 && key_down(VK_MENU) && !key_down(VK_CONTROL) {
+                    let foreground = GetForegroundWindow();
+                    let ours = CONTEXT.with(|ctx| {
+                        ctx.borrow()
+                            .as_ref()
+                            .map(|(_, hwnd)| *hwnd == foreground.0 as isize)
+                            .unwrap_or(false)
+                    });
+                    if ours {
+                        let backwards = key_down(VK_SHIFT);
+                        CONTEXT.with(|ctx| {
+                            if let Some((proxy, _)) = ctx.borrow().as_ref() {
+                                let _ = proxy.send_event(AppEvent::AltTab { backwards });
+                            }
+                        });
+                        // Se traga la tecla para que Windows no abra su selector.
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    pub fn install(window: &Window, proxy: EventLoopProxy<AppEvent>) {
+        CONTEXT.with(|ctx| *ctx.borrow_mut() = Some((proxy, window.hwnd())));
+        unsafe {
+            match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) {
+                Ok(hook) => HOOK.with(|h| *h.borrow_mut() = Some(hook)),
+                Err(err) => eprintln!("[vela] no se pudo instalar el gancho Alt+Tab: {err}"),
+            }
+        }
+    }
 }
 
 fn c_string(ptr: *const c_char) -> Option<String> {

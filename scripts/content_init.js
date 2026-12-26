@@ -33,6 +33,14 @@
     const letter = (l) => key === l || code === 'Key' + l.toUpperCase();
     let action = null;
 
+    // Esc sale de la pantalla completa del vídeo/página (pantalla completa real).
+    if (!ctrl && !e.altKey && key === 'escape' && document.fullscreenElement) {
+      e.preventDefault();
+      e.stopPropagation();
+      try { document.exitFullscreen().catch(function () {}); } catch (_) { /* nada */ }
+      return;
+    }
+
     if (ctrl && !e.altKey && !e.shiftKey) {
       if (letter('t')) action = 'new_tab';
       else if (letter('w')) action = 'close_tab';
@@ -68,6 +76,7 @@
       if (key === 'f5') action = 'reload';
       else if (key === 'f6') action = 'focus_url';
       else if (key === 'f3') action = 'find_next';
+      else if (key === 'f11') action = 'toggle_fullscreen';
       else if (key === 'browserback') action = 'back';
       else if (key === 'browserforward') action = 'forward';
     }
@@ -77,6 +86,13 @@
       e.stopPropagation();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
       send('shortcut', { action });
+    }
+  }, true);
+
+  // Soltar Ctrl o Alt confirma la pestaña resaltada en el selector (Ctrl+Tab / Alt+Tab).
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
+      send('shortcut', { action: 'switcher_end' });
     }
   }, true);
 

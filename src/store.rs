@@ -64,6 +64,16 @@ pub struct Settings {
     pub show_newtab_stats: bool,
     /// "editorial" | "minimal"
     pub newtab_style: String,
+    /// Fondo de la nueva pestaña: "default" | "aurora" | "waves" | "particles" | "stars" | "grid" | "image"
+    pub newtab_bg: String,
+    /// Animar los fondos de la nueva pestaña.
+    pub newtab_bg_animated: bool,
+    /// Velo de oscurecido sobre el fondo (0-80 %).
+    pub newtab_bg_dim: u8,
+    /// Abrir las pestañas nuevas justo después de la actual.
+    pub new_tab_after_current: bool,
+    /// Alt+Tab cambia de pestaña dentro de Vela (experimental).
+    pub alt_tab_tabs: bool,
     /// Animaciones y transiciones de la interfaz.
     pub animations: bool,
     /// Sugerencias del omnibox.
@@ -93,6 +103,11 @@ impl Default for Settings {
             show_top_sites: true,
             show_newtab_stats: true,
             newtab_style: "editorial".into(),
+            newtab_bg: "default".into(),
+            newtab_bg_animated: true,
+            newtab_bg_dim: 25,
+            new_tab_after_current: false,
+            alt_tab_tabs: false,
             animations: true,
             suggest_tabs: true,
             suggest_bookmarks: true,

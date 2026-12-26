@@ -141,6 +141,7 @@
     <main id="stage">
       <!-- Nueva pestaña -->
       <section id="newtab" aria-label="Nueva pestaña">
+        <div id="newtabBg" class="newtab-bg" aria-hidden="true"></div>
         <div class="newtab-inner">
           <div class="newtab-top">
             <div class="brand-lockup">
@@ -202,6 +203,9 @@
         <div id="omniPanel" class="omni-panel" hidden></div>
         <div id="panel" class="panel" hidden></div>
       </section>
+
+      <!-- Selector rápido de pestañas (Ctrl+Tab / Alt+Tab) -->
+      <div id="switcher" hidden></div>
     </main>
 
     <div id="modalRoot"></div>

@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{take_pwstr, ClearBrowsingDataCompletedHandler, WebResourceRequestedEventHandler};
-use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
+use webview2_com::{
+    take_pwstr, ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    WebResourceRequestedEventHandler,
+};
+use windows::core::{BOOL, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::System::Com::IStream;
 use wry::{WebView, WebViewExtWindows};
 
@@ -272,6 +275,37 @@ pub fn apply_tracking_prevention(webview: &WebView, strict: bool) -> Result<(), 
         };
         p3.SetPreferredTrackingPreventionLevel(level)
             .map_err(|e| format!("prevención de rastreo: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Avisa cuando una página entra o sale de pantalla completa (vídeo, juegos,
+/// presentaciones…). El anfitrión usa el aviso para poner la ventana en
+/// pantalla completa real y ocultar la interfaz de Vela.
+pub fn watch_fullscreen(
+    webview: &WebView,
+    tab_id: u64,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<(), String> {
+    unsafe {
+        let core = webview.webview();
+        let mut token = 0i64;
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(sender) = sender else {
+                    return Ok(());
+                };
+                let mut full: BOOL = 0;
+                let _ = sender.ContainsFullScreenElement(&mut full);
+                let _ = proxy.send_event(AppEvent::FullScreenChanged {
+                    tab_id,
+                    fullscreen: full != 0,
+                });
+                Ok(())
+            })),
+            &mut token,
+        )
+        .map_err(|e| format!("pantalla completa: {e}"))?;
     }
     Ok(())
 }

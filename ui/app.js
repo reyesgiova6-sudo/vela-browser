@@ -23,6 +23,13 @@
     yt: 'youtube', youtube: 'youtube', gh: 'github', github: 'github', bing: 'bing'
   };
 
+  // Tamaño lógico de la tarjeta flotante de cada panel sobre una página.
+  const PANEL_SIZES = {
+    menu: [440, 660], commands: [800, 640], shield: [800, 780], shortcuts: [840, 740],
+    about: [760, 700], import: [920, 780], profiles: [980, 800], settings: [1040, 880],
+    history: [920, 780], bookmarks: [920, 780], downloads: [920, 780], default: [940, 780]
+  };
+
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -49,7 +56,9 @@
     settings: {
       theme: 'dark', accent: 'amber', search_engine: 'ddg', shield_enabled: true,
       strict_tracking: true, restore_session: true, send_dnt: true, https_only: false,
-      show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial', animations: true,
+      show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial',
+      newtab_bg: 'default', newtab_bg_animated: true, newtab_bg_dim: 25,
+      new_tab_after_current: false, alt_tab_tabs: false, animations: true,
       suggest_tabs: true, suggest_bookmarks: true, suggest_history: true, suggest_sites: true,
       download_dir: '', auto_check_updates: true, shield_exceptions: []
     },
@@ -68,6 +77,10 @@
     full: true,
     overlayOpen: false,
     findOpen: false,
+    switcherOpen: false,
+    switcherTick: 0,
+    hasCustomBg: false,
+    newtabBgRev: 1,
     canReopen: false,
     history: [],
     searchEngines: [],
@@ -105,6 +118,8 @@
     findApprox: false,
     findTimer: 0,
     ntQuery: '',
+    switcherTimer: 0,
+    bgKey: '',
     confirm: null,
     dragTabId: null,
     dropTargetId: null,
@@ -115,6 +130,7 @@
 
   const els = {
     app: $('#app'), stage: $('#stage'), newtab: $('#newtab'), overlay: $('#overlay'),
+    newtabBg: $('#newtabBg'), switcher: $('#switcher'),
     omniPanel: $('#omniPanel'), panel: $('#panel'), tabs: $('#tabs'), newTabBtn: $('#newTabBtn'),
     privatePill: $('#privatePill'), loadingBar: $('#loadingBar'),
     backBtn: $('#backBtn'), forwardBtn: $('#forwardBtn'), reloadBtn: $('#reloadBtn'), reloadIcon: $('#reloadIcon'),
@@ -243,17 +259,62 @@
   // ---------------------------------------------------------------------------
   // Vistas: pestañas, barra, nueva pestaña, findbar
   // ---------------------------------------------------------------------------
+  function isSheetOverlay() {
+    const active = activeTab();
+    return !!(ui.overlay && ui.overlay !== 'omnibox' && active && !isNewtab(active));
+  }
+
   function updateView() {
     const active = activeTab();
-    const localFull = !!(state.full || ui.overlay);
+    const showSwitcher = !!state.switcherOpen && !ui.overlay;
     const showOverlay = !!ui.overlay;
-    const showNewtab = !showOverlay && !!active && isNewtab(active);
-    const showStage = localFull && (showOverlay || showNewtab);
+    const localFull = !!(state.full || ui.overlay || showSwitcher);
+    const showNewtab = !showOverlay && !showSwitcher && !!active && isNewtab(active);
+    const sheet = showOverlay && isSheetOverlay();
+    const showStage = localFull && (showOverlay || showNewtab || showSwitcher);
     els.app.dataset.full = localFull ? 'true' : 'false';
-    els.app.dataset.view = showOverlay ? 'overlay' : (showNewtab ? 'newtab' : 'compact');
+    els.app.dataset.sheet = sheet ? 'true' : 'false';
+    els.app.dataset.view = showSwitcher ? 'switcher' : (showOverlay ? 'overlay' : (showNewtab ? 'newtab' : 'compact'));
     els.stage.hidden = !showStage;
     els.overlay.hidden = !showOverlay;
-    els.newtab.hidden = showOverlay || !showNewtab;
+    els.newtab.hidden = showOverlay || showSwitcher || !showNewtab;
+    els.switcher.hidden = !showSwitcher;
+    syncNewtabBg(showNewtab);
+  }
+
+  function renderSwitcher() {
+    if (!state.switcherOpen) {
+      clearTimeout(ui.switcherTimer);
+      els.switcher.hidden = true;
+      els.switcher.innerHTML = '';
+      return;
+    }
+    const tabs = state.tabs || [];
+    const idx = Math.max(0, tabs.findIndex((t) => t.id === state.activeTabId));
+    els.switcher.innerHTML = `
+      <div class="switcher-head"><span>Cambiar de pestaña</span><span>${idx + 1} de ${tabs.length}</span></div>
+      <div class="switcher-list">${tabs.map((tab, i) => {
+        const active = tab.id === state.activeTabId;
+        const title = isNewtab(tab) ? 'Nueva pestaña' : (tab.title || hostOf(tab.url) || 'Pestaña');
+        const sub = isNewtab(tab) ? 'Nueva pestaña' : (hostOf(tab.url) || tab.url || '');
+        return `<button class="switcher-item ${active ? 'active' : ''}" type="button" data-switcher-tab="${tab.id}" aria-current="${active ? 'true' : 'false'}">
+          ${favHtml(isNewtab(tab) ? { url: '', title } : tab, 'switcher-fav')}
+          <span class="switcher-copy"><b>${esc(title)}</b><span>${esc(sub)}</span></span>
+          <span class="switcher-pos">${i + 1}</span>
+        </button>`;
+      }).join('')}</div>
+      <div class="switcher-foot"><span><kbd>Ctrl</kbd> <kbd>Tab</kbd> siguiente</span><span><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Tab</kbd> anterior</span><span>Suelta para abrir</span></div>`;
+    hydrateFavicons(els.switcher);
+    if (!els.switcher.hidden) {
+      requestAnimationFrame(() => {
+        const activeEl = $('.switcher-item.active', els.switcher);
+        if (activeEl && typeof activeEl.scrollIntoView === 'function') activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
+    }
+    clearTimeout(ui.switcherTimer);
+    ui.switcherTimer = setTimeout(() => {
+      if (state.switcherOpen) ipc({ cmd: 'switcher_hide' });
+    }, 2400);
   }
 
   function renderTabs() {
@@ -390,6 +451,222 @@
       </button>`;
     }).join('');
     hydrateFavicons(els.ntTiles);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Fondo de la nueva pestaña (aurora, olas, partículas, estrellas, rejilla, imagen)
+  // ---------------------------------------------------------------------------
+  const BG_MODES = ['default', 'aurora', 'waves', 'particles', 'stars', 'grid', 'image'];
+  const bgState = { raf: 0, canvas: null, ctx: null, mode: '', particles: [], w: 0, h: 0, dpr: 1, visible: false };
+
+  function bgAccent() {
+    try {
+      const cs = getComputedStyle(document.documentElement);
+      const a = cs.getPropertyValue('--accent').trim() || '#e8a33d';
+      const b = cs.getPropertyValue('--accent-2').trim() || a;
+      return [a, b];
+    } catch (_) { return ['#e8a33d', '#ffd28a']; }
+  }
+
+  function newtabBgMode() {
+    const s = state.settings || {};
+    let mode = BG_MODES.includes(s.newtab_bg) ? s.newtab_bg : 'default';
+    if (mode === 'image' && !state.hasCustomBg) mode = 'default';
+    return mode;
+  }
+
+  function bgAnimationsOn() {
+    if (state.settings.animations === false || state.settings.newtab_bg_animated === false) return false;
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    } catch (_) { /* nada */ }
+    return true;
+  }
+
+  function stopBgLoop() {
+    if (bgState.raf) cancelAnimationFrame(bgState.raf);
+    bgState.raf = 0;
+  }
+
+  function seedBg(mode) {
+    const w = bgState.w || 1200;
+    const h = bgState.h || 800;
+    const list = [];
+    if (mode === 'particles') {
+      const count = Math.max(26, Math.min(64, Math.round((w * h) / 26000)));
+      for (let i = 0; i < count; i += 1) {
+        list.push({ x: Math.random() * w, y: Math.random() * h, vx: (Math.random() - .5) * 22, vy: (Math.random() - .5) * 22, r: 1.2 + Math.random() * 2.2 });
+      }
+    } else if (mode === 'stars') {
+      const count = Math.max(70, Math.min(200, Math.round((w * h) / 7000)));
+      for (let i = 0; i < count; i += 1) {
+        list.push({ x: Math.random() * w, y: Math.random() * h, r: .5 + Math.random() * 1.7, z: .3 + Math.random() * .7, phase: Math.random() * Math.PI * 2, speed: .4 + Math.random() * 1.4, vy: 2 + Math.random() * 10, vx: (Math.random() - .5) * 3 });
+      }
+    }
+    bgState.particles = list;
+    bgState.mode = mode;
+  }
+
+  function drawBgFrame() {
+    const canvas = bgState.canvas;
+    const ctx = bgState.ctx;
+    if (!canvas || !ctx) return;
+    const w = bgState.w;
+    const h = bgState.h;
+    if (!w || !h) return;
+    const [accent, accent2] = bgAccent();
+    ctx.setTransform(bgState.dpr, 0, 0, bgState.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const pts = bgState.particles;
+    if (bgState.mode === 'particles') {
+      ctx.lineWidth = 1;
+      for (let i = 0; i < pts.length; i += 1) {
+        for (let j = i + 1; j < pts.length; j += 1) {
+          const dx = pts[i].x - pts[j].x;
+          const dy = pts[i].y - pts[j].y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 150 * 150) {
+            ctx.globalAlpha = (1 - Math.sqrt(d2) / 150) * 0.22;
+            ctx.strokeStyle = accent;
+            ctx.beginPath();
+            ctx.moveTo(pts[i].x, pts[i].y);
+            ctx.lineTo(pts[j].x, pts[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+      for (const p of pts) {
+        ctx.globalAlpha = 0.75;
+        ctx.fillStyle = p.r > 2.4 ? accent2 : accent;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (bgState.mode === 'stars') {
+      const light = document.documentElement.dataset.theme === 'light';
+      for (const s of pts) {
+        const tw = 0.55 + 0.45 * Math.sin(s.phase);
+        const big = s.r > 1.6;
+        ctx.globalAlpha = Math.min(1, (0.28 + 0.55 * s.z) * tw);
+        ctx.fillStyle = big ? accent2 : (light ? accent : '#ffffff');
+        if (big) { ctx.shadowColor = accent; ctx.shadowBlur = 8; }
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * (0.8 + 0.4 * tw), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function stepBg(dt) {
+    const w = bgState.w;
+    const h = bgState.h;
+    const pts = bgState.particles;
+    if (bgState.mode === 'particles') {
+      for (const p of pts) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.x < -10) p.x = w + 10; else if (p.x > w + 10) p.x = -10;
+        if (p.y < -10) p.y = h + 10; else if (p.y > h + 10) p.y = -10;
+      }
+    } else if (bgState.mode === 'stars') {
+      for (const s of pts) {
+        s.y += s.vy * s.z * dt;
+        s.x += s.vx * s.z * dt;
+        s.phase += s.speed * dt;
+        if (s.y > h + 6) { s.y = -6; s.x = Math.random() * w; }
+        if (s.x < -6) s.x = w + 6; else if (s.x > w + 6) s.x = -6;
+      }
+    }
+  }
+
+  function startBgLoop() {
+    stopBgLoop();
+    const mode = bgState.mode;
+    if (!bgState.canvas || !bgState.visible || !bgAnimationsOn()) { drawBgFrame(); return; }
+    let last = performance.now();
+    const tick = (now) => {
+      if (!bgState.visible || !bgState.canvas || bgState.mode !== mode || els.newtab.hidden || !bgAnimationsOn()) {
+        bgState.raf = 0;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      stepBg(dt);
+      drawBgFrame();
+      bgState.raf = requestAnimationFrame(tick);
+    };
+    bgState.raf = requestAnimationFrame(tick);
+  }
+
+  function setupBgCanvas(mode) {
+    const canvas = bgState.canvas;
+    if (!canvas) return;
+    const rect = els.newtab.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width || window.innerWidth || 1200));
+    const h = Math.max(240, Math.round(rect.height || window.innerHeight || 800));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    bgState.w = w;
+    bgState.h = h;
+    bgState.dpr = dpr;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    bgState.ctx = canvas.getContext('2d');
+    seedBg(mode);
+    drawBgFrame();
+  }
+
+  function renderNewtabBg() {
+    const s = state.settings || {};
+    const mode = newtabBgMode();
+    const dim = Math.max(0, Math.min(80, Number(s.newtab_bg_dim) || 0));
+    const rev = Number(state.newtabBgRev) || 1;
+    els.newtab.dataset.bg = mode;
+    els.newtab.style.setProperty('--bg-dim', String(dim / 100));
+    document.documentElement.dataset.bgAnim = bgAnimationsOn() ? 'on' : 'off';
+    const html = document.documentElement;
+    const key = [mode, rev, s.animations !== false ? 1 : 0, s.newtab_bg_animated !== false ? 1 : 0, dim, state.hasCustomBg ? 1 : 0, html.dataset.theme || '', s.accent || ''].join('|');
+    if (ui.bgKey === key) return;
+    ui.bgKey = key;
+    stopBgLoop();
+    bgState.canvas = null;
+    bgState.ctx = null;
+    bgState.mode = '';
+    if (mode === 'default') {
+      els.newtabBg.innerHTML = '';
+      return;
+    }
+    if (mode === 'image') {
+      els.newtabBg.innerHTML = `<div class="bg-image" style="background-image:url('/newtab-bg?v=${rev}')"></div><div class="bg-dim"></div>`;
+      return;
+    }
+    if (mode === 'particles' || mode === 'stars') {
+      els.newtabBg.innerHTML = `<canvas class="bg-canvas" aria-hidden="true"></canvas><div class="bg-dim"></div>`;
+      bgState.canvas = els.newtabBg.querySelector('canvas');
+      setupBgCanvas(mode);
+    } else if (mode === 'aurora') {
+      els.newtabBg.innerHTML = `<div class="bg-aurora"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="blob b4"></span></div><div class="bg-dim"></div>`;
+    } else if (mode === 'waves') {
+      const wave = 'M0,210 C180,150 360,270 720,210 C900,150 1080,270 1440,210 C1620,150 1800,270 2160,210 C2340,250 2520,170 2880,210 L2880,420 L0,420 Z';
+      els.newtabBg.innerHTML = `<div class="bg-waves"><div class="bg-orb"></div><svg class="wave-layer w1" viewBox="0 0 2880 420" preserveAspectRatio="none" aria-hidden="true"><path d="${wave}"/></svg><svg class="wave-layer w2" viewBox="0 0 2880 420" preserveAspectRatio="none" aria-hidden="true"><path d="${wave}"/></svg><svg class="wave-layer w3" viewBox="0 0 2880 420" preserveAspectRatio="none" aria-hidden="true"><path d="${wave}"/></svg></div><div class="bg-dim"></div>`;
+    } else if (mode === 'grid') {
+      els.newtabBg.innerHTML = `<div class="bg-grid"><div class="grid-glow"></div><div class="grid-sun"></div><div class="grid-floor"></div></div><div class="bg-dim"></div>`;
+    }
+  }
+
+  function syncNewtabBg(showNewtab) {
+    bgState.visible = !!showNewtab;
+    if (!showNewtab) { stopBgLoop(); return; }
+    renderNewtabBg();
+    if (bgState.canvas) {
+      const rect = els.newtab.getBoundingClientRect();
+      if (!bgState.ctx || Math.abs(rect.width - (bgState.w || 0)) > 4 || Math.abs(rect.height - (bgState.h || 0)) > 4) {
+        setupBgCanvas(bgState.mode);
+      }
+      startBgLoop();
+    }
   }
 
   function renderFindbar() {
@@ -625,7 +902,10 @@
     ui.openCreateProfile = !!opts.create;
     if (name === 'history' || name === 'bookmarks' || name === 'commands') ipc({ cmd: 'get_history' });
     if (name === 'omnibox') closeNewtabDrop();
-    if (!state.overlayOpen || prev !== name) ipc({ cmd: 'overlay', open: true });
+    if (!state.overlayOpen || prev !== name) {
+      const size = PANEL_SIZES[name] || PANEL_SIZES.default;
+      ipc({ cmd: 'overlay', open: true, sheet: name !== 'omnibox', w: size[0], h: size[1] });
+    }
     renderOverlay({ focus: true, select: opts.select !== false });
     if (name === 'import') ipc({ cmd: 'get_import_sources' });
     updateView();
@@ -1006,6 +1286,28 @@
     </section>`;
   }
 
+  function bgChoicesHtml() {
+    const cur = newtabBgMode();
+    const rev = Number(state.newtabBgRev) || 1;
+    const opts = [
+      ['default', 'Degradado', 'bg-thumb-default'],
+      ['aurora', 'Aurora', 'bg-thumb-aurora'],
+      ['waves', 'Olas', 'bg-thumb-waves'],
+      ['particles', 'Partículas', 'bg-thumb-particles'],
+      ['stars', 'Estrellas', 'bg-thumb-stars'],
+      ['grid', 'Rejilla', 'bg-thumb-grid'],
+      ['image', 'Imagen propia', 'bg-thumb-image']
+    ];
+    return `<div class="bg-choices" role="group" aria-label="Fondo de la nueva pestaña">${opts.map(([id, label, cls]) => {
+      const active = cur === id;
+      const inline = id === 'image' && state.hasCustomBg ? ` style="background-image:url('/newtab-bg?v=${rev}')"` : '';
+      return `<button class="bg-choice ${active ? 'active' : ''}" type="button" data-action="choose-bg-option" data-bg="${id}" aria-pressed="${active}" title="${esc(label)}">
+        <span class="bg-thumb ${cls}"${inline}></span>
+        <span class="bg-choice-label">${esc(label)}</span>
+      </button>`;
+    }).join('')}</div>`;
+  }
+
   function settingsPanelHtml() {
     const s = state.settings;
     const themes = [['dark', 'Oscuro', 'moon'], ['light', 'Claro', 'sun'], ['system', 'Sistema', 'monitor']];
@@ -1076,6 +1378,34 @@
         ${toggleRow('restore_session', 'Restaurar pestañas al abrir', 'Vela recuerda las pestañas que tenías abiertas y las devuelve en el próximo inicio.')}
         ${toggleRow('show_top_sites', 'Accesos directos', 'Muestra tus favoritos y sitios frecuentes como tarjetas en la nueva pestaña.')}
         ${toggleRow('show_newtab_stats', 'Contadores de bloqueo', 'Muestra cuántos anuncios y rastreadores se bloquearon hoy y en total.')}
+      </section>
+
+      <section class="setting-card wide" id="settings-background">
+        <h3>Fondo de la nueva pestaña</h3>
+        <p>Fondos animados hechos con CSS y canvas (sin descargar nada de internet) o tu propia imagen local. Elige el que más te guste y ajusta su intensidad.</p>
+        ${bgChoicesHtml()}
+        <div class="bg-controls">
+          ${toggleRow('newtab_bg_animated', 'Animar el fondo', 'Movimiento suave en aurora, olas, partículas, estrellas y rejilla. Si lo desactivas (o desactivas las animaciones de interfaz), el fondo queda estático.')}
+          <div class="range-row">
+            <div class="range-copy"><b>Velo de lectura</b><span>Oscurece un poco el fondo para que el buscador y el texto se lean mejor.</span></div>
+            <input type="range" min="0" max="80" step="5" value="${Math.max(0, Math.min(80, Number(s.newtab_bg_dim) || 0))}" data-setting-range="newtab_bg_dim" aria-label="Intensidad del velo de lectura">
+            <span class="range-val">${Math.max(0, Math.min(80, Number(s.newtab_bg_dim) || 0))}%</span>
+          </div>
+        </div>
+        <div class="actions-row">
+          <button class="btn" type="button" data-action="choose-newtab-bg">${icon('sparkles')} ${state.hasCustomBg ? 'Cambiar imagen…' : 'Elegir imagen…'}</button>
+          <button class="btn ghost" type="button" data-action="remove-newtab-bg" ${state.hasCustomBg ? '' : 'disabled'}>${icon('trash')} Quitar imagen</button>
+          <span class="mini-note">PNG, JPG, WebP, GIF o BMP · máx. 16 MB. La imagen se copia a tu perfil; no se sube a ningún sitio.</span>
+        </div>
+        ${state.private ? '<p class="mini-note">En una ventana privada los cambios de fondo no se guardan al cerrar.</p>' : ''}
+      </section>
+
+      <section class="setting-card wide" id="settings-tabs">
+        <h3>Pestañas y navegación</h3>
+        <p>Atajos y comportamiento de las pestañas, al estilo de Edge o Chrome.</p>
+        ${toggleRow('alt_tab_tabs', 'Alt+Tab cambia entre pestañas de Vela (experimental)', 'Con el ajuste activo y más de una pestaña abierta, Alt+Tab (y Alt+Mayús+Tab) recorre las pestañas de Vela mientras la ventana está en primer plano y muestra un selector visual, en lugar de cambiar de aplicación. Desactívalo si prefieres el Alt+Tab normal de Windows.')}
+        ${toggleRow('new_tab_after_current', 'Abrir pestañas nuevas junto a la actual', 'La pestaña nueva se coloca justo a la derecha de la activa en lugar del final de la tira. Ctrl+clic y clic central también lo respetan.')}
+        <p class="hint"><kbd>Ctrl</kbd>+<kbd>Tab</kbd> y <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Tab</kbd> muestran el selector de pestañas y las recorren en orden; suelta Ctrl para abrir la resaltada. <kbd>F11</kbd> activa la pantalla completa de Vela y un vídeo en pantalla completa ocupa todo el monitor.</p>
       </section>
 
       <section class="setting-card">
@@ -1264,8 +1594,9 @@
           [['Ctrl', 'T'], 'Nueva pestaña'],
           [['Ctrl', 'W'], 'Cerrar pestaña'],
           [['Ctrl', '⇧', 'T'], 'Recuperar pestaña cerrada'],
-          [['Ctrl', 'Tab'], 'Siguiente pestaña'],
-          [['Ctrl', '⇧', 'Tab'], 'Pestaña anterior'],
+          [['Ctrl', 'Tab'], 'Selector de pestañas (siguiente)'],
+          [['Ctrl', '⇧', 'Tab'], 'Selector de pestañas (anterior)'],
+          [['Alt', 'Tab'], 'Cambiar de pestaña (opcional, en Ajustes)'],
           [['Ctrl', '1…9'], 'Ir a la pestaña 1–9'],
           [['Clic', 'central'], 'Abrir enlace en pestaña nueva'],
           [['Ctrl', 'Clic'], 'Abrir enlace en segundo plano']
@@ -1283,7 +1614,8 @@
           [['Ctrl', '−'], 'Reducir zoom'],
           [['Ctrl', '0'], 'Restablecer zoom'],
           [['Ctrl', '⇧', 'Supr'], 'Borrar datos de navegación'],
-          [['Esc'], 'Cerrar paneles, búsqueda o modo lectura']
+          [['F11'], 'Pantalla completa de Vela (oculta la interfaz)'],
+          [['Esc'], 'Salir de pantalla completa, cerrar paneles, búsqueda o modo lectura']
         ]
       }
     ];
@@ -1741,6 +2073,14 @@
         break;
       case 'clear-browsing-data': confirmClearData(); break;
       case 'clear-history-settings': confirmClearHistory(); break;
+      case 'choose-bg-option': {
+        const bg = actionEl.dataset.bg || 'default';
+        if (bg === 'image' && !state.hasCustomBg) { ipc({ cmd: 'choose_newtab_bg' }); break; }
+        updateSetting('newtab_bg', bg);
+        break;
+      }
+      case 'choose-newtab-bg': ipc({ cmd: 'choose_newtab_bg' }); break;
+      case 'remove-newtab-bg': ipc({ cmd: 'remove_newtab_bg' }); break;
       case 'toggle-site-shield': ipc({ cmd: 'toggle_site_shield', host: (state.shield && state.shield.siteHost) || '' }); break;
       case 'open-external':
         if (actionEl.dataset.url) ipc({ cmd: 'open_external', url: actionEl.dataset.url });
@@ -1898,6 +2238,7 @@
 
     if (key === 'escape') {
       if (ui.overlay) { e.preventDefault(); closeOverlay(); return; }
+      if (state.switcherOpen) { e.preventDefault(); ipc({ cmd: 'switcher_hide' }); return; }
       if (!els.ntDrop.hidden) { e.preventDefault(); closeNewtabDrop(); return; }
       if (state.findOpen) { e.preventDefault(); closeFind(); return; }
       return;
@@ -1950,6 +2291,7 @@
       if (key === 'f5') { e.preventDefault(); ipc({ cmd: 'shortcut', action: 'reload' }); }
       else if (key === 'f6') { e.preventDefault(); focusUrlBar(); }
       else if (key === 'f3') { e.preventDefault(); ipc({ cmd: 'shortcut', action: 'find_next' }); }
+      else if (key === 'f11') { e.preventDefault(); ipc({ cmd: 'shortcut', action: 'toggle_fullscreen' }); }
     }
   }
 
@@ -2178,12 +2520,23 @@
     } else if (target.id === 'bmSearch') {
       ui.bmQuery = target.value;
       renderBookmarksList();
+    } else if (target.matches && target.matches('input[data-setting-range]')) {
+      // Vista previa en vivo del velo del fondo; se guarda al soltar.
+      const key = target.dataset.settingRange;
+      const val = Math.max(0, Math.min(80, Number(target.value) || 0));
+      state.settings[key] = val;
+      const row = target.closest('.range-row');
+      const out = row && row.querySelector('.range-val');
+      if (out) out.textContent = `${val}%`;
+      renderNewtabBg();
     }
   });
   els.panel.addEventListener('change', (e) => {
     const target = e.target;
     if (target.matches && target.matches('select[data-setting-select]')) {
       updateSetting(target.dataset.settingSelect, target.value);
+    } else if (target.matches && target.matches('input[data-setting-range]')) {
+      updateSetting(target.dataset.settingRange, Math.max(0, Math.min(80, Number(target.value) || 0)));
     }
   });
   els.panel.addEventListener('keydown', (e) => {
@@ -2258,6 +2611,23 @@
   });
 
   document.addEventListener('keydown', onGlobalKeydown);
+  // Al soltar Ctrl o Alt se confirma la pestaña elegida en el selector.
+  document.addEventListener('keyup', (e) => {
+    if (state.switcherOpen && (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt')) {
+      ipc({ cmd: 'switcher_hide' });
+    }
+  });
+  els.switcher.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-switcher-tab]');
+    if (!btn) return;
+    ipc({ cmd: 'activate_tab', id: Number(btn.dataset.switcherTab) });
+  });
+  window.addEventListener('resize', () => {
+    if (bgState.visible && bgState.canvas) {
+      setupBgCanvas(bgState.mode);
+      startBgLoop();
+    }
+  });
 
   // ---------------------------------------------------------------------------
   // API que invoca Rust
@@ -2292,6 +2662,7 @@
     renderToolbar(true);
     renderNewtab();
     renderFindbar();
+    renderSwitcher();
     renderOverlay({ focus: false });
     updateView();
     focusNewtabIfNeeded();
@@ -2326,6 +2697,7 @@
     renderToolbar(activeChanged || !ui.overlay);
     renderNewtab();
     renderFindbar();
+    renderSwitcher();
 
     if (activeChanged && !ui.overlay) {
       els.urlInput.value = activeTab()?.url || '';

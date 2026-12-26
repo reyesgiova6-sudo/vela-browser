@@ -2,14 +2,14 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::event_loop::EventLoopProxy;
-use tao::window::{Theme as TaoTheme, Window};
+use tao::window::{Fullscreen, Theme as TaoTheme, Window};
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, Rect, Theme as WryTheme,
     WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
@@ -80,6 +80,30 @@ pub enum AppEvent {
     },
     UpdateChecked(ReleaseCheck),
     UpdateDownloaded(DownloadResult),
+    /// Una página entró o salió de pantalla completa (vídeo, juegos…).
+    FullScreenChanged {
+        tab_id: u64,
+        fullscreen: bool,
+    },
+    /// Alt+Tab interceptado por el gancho de teclado (ajuste experimental).
+    AltTab {
+        backwards: bool,
+    },
+}
+
+/// El gancho de Alt+Tab solo intercepta la tecla si el ajuste está activo y hay
+/// más de una pestaña (lo mantiene `relayout`).
+#[cfg(target_os = "windows")]
+static ALT_TAB_ARMED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+pub fn alt_tab_armed() -> bool {
+    ALT_TAB_ARMED.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_alt_tab_armed(armed: bool) {
+    ALT_TAB_ARMED.store(armed, Ordering::Relaxed);
 }
 
 pub struct Tab {
@@ -160,6 +184,22 @@ pub struct App {
     pub window_size: PhysicalSize<u32>,
     pub scale_factor: f64,
 
+    /// Panel flotante sobre la página (en vez de cubrir toda la ventana).
+    pub panel_sheet: bool,
+    pub sheet_w: f64,
+    pub sheet_h: f64,
+    /// Selector rápido de pestañas (Ctrl+Tab / Alt+Tab).
+    pub switcher_open: bool,
+    pub switcher_tick: u64,
+    /// Pestaña cuya página está en pantalla completa (vídeo, etc.).
+    pub fullscreen_tab: Option<u64>,
+    /// F11: pantalla completa de Vela.
+    pub window_fullscreen: bool,
+    /// Estado real de la ventana ante el sistema (evita llamadas repetidas).
+    pub os_fullscreen: bool,
+    /// Revisión de la imagen de fondo para romper la caché del WebView.
+    pub newtab_bg_rev: u64,
+
     pub history_rev: u64,
     dirty_history: bool,
     dirty_session: bool,
@@ -212,6 +252,26 @@ fn bg_rgba(dark: bool) -> (u8, u8, u8, u8) {
         (246, 241, 231, 255)
     }
 }
+
+/// Tamaño lógico (px) de la tarjeta flotante de cada panel cuando se abre
+/// sobre una página. Se limita al tamaño de la ventana en `relayout`.
+fn sheet_size_for(panel: &str) -> (f64, f64) {
+    match panel {
+        "menu" => (440.0, 660.0),
+        "commands" => (800.0, 640.0),
+        "shield" => (800.0, 780.0),
+        "shortcuts" => (840.0, 740.0),
+        "about" => (760.0, 700.0),
+        "import" => (920.0, 780.0),
+        "profiles" => (980.0, 800.0),
+        "settings" => (1040.0, 880.0),
+        "history" | "bookmarks" | "downloads" => (920.0, 780.0),
+        _ => (940.0, 780.0),
+    }
+}
+
+const JS_EXIT_FULLSCREEN: &str =
+    "try { if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function(){}); } } catch (e) {}";
 
 impl App {
     pub fn new(
@@ -269,11 +329,16 @@ impl App {
         };
 
         let mut context = WebContext::new(Some(storage.profile_dir()));
+        let bg_file = storage.profile_dir().join("newtab-bg.img");
 
         // --- WebView de la interfaz (chrome) -------------------------------
         let chrome_proxy = proxy.clone();
+        let bg_file_proto = bg_file.clone();
         let chrome = WebViewBuilder::new_with_web_context(&mut context)
-            .with_custom_protocol("vela".into(), |_id, request| {
+            .with_custom_protocol("vela".into(), move |_id, request| {
+                if request.uri().path().starts_with("/newtab-bg") {
+                    return scripts::serve_profile_bg(&bg_file_proto);
+                }
                 scripts::serve_asset(request.uri().path())
             })
             .with_url("http://vela.localhost/index.html")
@@ -368,6 +433,15 @@ impl App {
             chrome_ready: false,
             window_size,
             scale_factor,
+            panel_sheet: false,
+            sheet_w: 940.0,
+            sheet_h: 760.0,
+            switcher_open: false,
+            switcher_tick: 0,
+            fullscreen_tab: None,
+            window_fullscreen: false,
+            os_fullscreen: false,
+            newtab_bg_rev: 1,
             history_rev: 0,
             dirty_history: false,
             dirty_session: false,
@@ -422,7 +496,39 @@ impl App {
     }
 
     fn full_chrome(&self) -> bool {
-        self.overlay_open || self.active_tab().map(|t| t.is_newtab()).unwrap_or(true)
+        self.overlay_open
+            || self.switcher_open
+            || self.active_tab().map(|t| t.is_newtab()).unwrap_or(true)
+    }
+
+    /// Sube el WebView de la interfaz por encima de los WebViews de página.
+    /// Solo se usa con la tarjeta flotante, que se superpone a la página.
+    #[cfg(target_os = "windows")]
+    fn raise_chrome(&self) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        unsafe {
+            let controller = self.chrome.controller();
+            let mut hwnd = HWND::default();
+            if controller.ParentWindow(&mut hwnd).is_ok() {
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn raise_chrome(&self) {}
+
+    /// Guarda si la pestaña indicada (o ninguna) puede seguir en pantalla completa.
+    fn clear_fullscreen_if_not(&mut self, keep_tab: Option<u64>) {
+        if let Some(id) = self.fullscreen_tab {
+            if Some(id) != keep_tab {
+                self.fullscreen_tab = None;
+                if let Some(wv) = self.find_webview(id) {
+                    let _ = wv.evaluate_script(JS_EXIT_FULLSCREEN);
+                }
+            }
+        }
     }
 
     fn header_px(&self) -> i32 {
@@ -448,14 +554,107 @@ impl App {
     }
 
     /// Ajusta posiciones y visibilidad de los WebViews según el modo actual.
+    ///
+    /// Modos:
+    /// - Normal: interfaz arriba (cabecera) y página debajo.
+    /// - Overlay de nueva pestaña / omnibox / paleta: interfaz a pantalla completa.
+    /// - Panel flotante o selector de pestañas sobre una página: la página ocupa
+    ///   toda la ventana y la interfaz es una tarjeta centrada encima.
+    /// - Pantalla completa de página (vídeo) o F11: solo la página, sin interfaz.
     pub fn relayout(&mut self, window: &Window, focus_content: bool) {
         let size = window.inner_size();
         self.window_size = size;
         self.scale_factor = window.scale_factor();
         let w = size.width.max(1) as i32;
         let h = size.height.max(1) as i32;
-        let full = self.full_chrome();
+        let active = self.active;
+        let active_id = self.tabs.get(active).map(|t| t.id).unwrap_or(0);
+        let active_is_newtab = self.tabs.get(active).map(|t| t.is_newtab()).unwrap_or(true);
+        let page_fs = active_id != 0 && self.fullscreen_tab == Some(active_id) && !active_is_newtab;
+        let win_fs = self.window_fullscreen;
+
+        // Pantalla completa real de la ventana (vídeo de la página o F11).
+        let want_os_fullscreen = page_fs || win_fs;
+        if want_os_fullscreen != self.os_fullscreen {
+            self.os_fullscreen = want_os_fullscreen;
+            if want_os_fullscreen {
+                window.set_fullscreen(Some(Fullscreen::Borderless(window.current_monitor())));
+            } else {
+                window.set_fullscreen(None);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        set_alt_tab_armed(self.settings.alt_tab_tabs && self.tabs.len() > 1);
+
+        let overlay = self.overlay_open;
+        let switcher = self.switcher_open;
+        let full = overlay || switcher || active_is_newtab;
+        let sheet_panel = overlay && self.panel_sheet && !active_is_newtab;
+        let sheet_switcher = switcher && !overlay && !active_is_newtab;
+        let immersive = !overlay && !switcher && !active_is_newtab && (page_fs || win_fs);
+        let scale = self.scale_factor;
         let header = self.header_px();
+
+        if immersive {
+            // Solo la página, a pantalla completa real (cubre barra de tareas).
+            let _ = self.chrome.set_visible(false);
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if let Some(wv) = &tab.webview {
+                    if i == active && !tab.url.is_empty() {
+                        let _ = wv.set_bounds(Rect {
+                            position: PhysicalPosition::new(0, 0).into(),
+                            size: PhysicalSize::new(w, h).into(),
+                        });
+                        let _ = wv.set_visible(true);
+                    } else {
+                        let _ = wv.set_visible(false);
+                    }
+                }
+            }
+            if focus_content {
+                if let Some(wv) = self.active_webview() {
+                    let _ = wv.focus();
+                }
+            }
+            return;
+        }
+
+        let _ = self.chrome.set_visible(true);
+
+        if sheet_panel || sheet_switcher {
+            // Tarjeta flotante centrada; la página sigue visible alrededor.
+            let margin = (28.0 * scale).round() as i32;
+            let (want_w, want_h) = if sheet_panel {
+                (self.sheet_w, self.sheet_h)
+            } else {
+                (620.0, 480.0)
+            };
+            let sw = ((want_w * scale).round() as i32).min(w - 2 * margin).max(320.min(w));
+            let sh = ((want_h * scale).round() as i32).min(h - 2 * margin).max(220.min(h));
+            let x = ((w - sw) / 2).max(0);
+            let y = ((h - sh) / 2).max(0);
+            let _ = self.chrome.set_bounds(Rect {
+                position: PhysicalPosition::new(x, y).into(),
+                size: PhysicalSize::new(sw.max(1), sh.max(1)).into(),
+            });
+            self.raise_chrome();
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if let Some(wv) = &tab.webview {
+                    if i == active && !tab.url.is_empty() {
+                        let _ = wv.set_bounds(Rect {
+                            position: PhysicalPosition::new(0, 0).into(),
+                            size: PhysicalSize::new(w, h).into(),
+                        });
+                        let _ = wv.set_visible(true);
+                    } else {
+                        let _ = wv.set_visible(false);
+                    }
+                }
+            }
+            let _ = self.chrome.focus();
+            return;
+        }
+
         let chrome_h = if full {
             h
         } else if self.find_open {
@@ -467,7 +666,6 @@ impl App {
             position: PhysicalPosition::new(0, 0).into(),
             size: PhysicalSize::new(w, chrome_h.max(1)).into(),
         });
-        let active = self.active;
         let mut active_visible = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(wv) = &tab.webview {
@@ -689,6 +887,9 @@ impl App {
         ) {
             eprintln!("[vela] {err}");
         }
+        if let Err(err) = privacy::watch_fullscreen(&webview, tab_id, self.proxy.clone()) {
+            eprintln!("[vela] {err}");
+        }
         let _ = webview.set_theme(wry_theme(dark));
         let zoom = self.tabs[idx].zoom;
         let _ = webview.zoom(zoom);
@@ -803,6 +1004,10 @@ impl App {
             "full": full,
             "overlayOpen": self.overlay_open,
             "findOpen": self.find_open,
+            "switcherOpen": self.switcher_open,
+            "switcherTick": self.switcher_tick,
+            "hasCustomBg": self.bg_file_path().exists(),
+            "newtabBgRev": self.newtab_bg_rev,
             "canReopen": !self.closed_tabs.is_empty(),
             "historyCount": self.history.len(),
             "historyRev": self.history_rev,
@@ -833,6 +1038,15 @@ impl App {
     fn open_chrome_overlay(&mut self, window: &Window, command: &str, data: Value) {
         self.overlay_open = true;
         self.find_open = false;
+        self.switcher_open = false;
+        // El omnibox necesita la barra de direcciones (pantalla completa de la
+        // interfaz). El resto de paneles flotan sobre la página si la hay.
+        let is_omnibox = command == "focus_url";
+        self.panel_sheet = !is_omnibox;
+        let panel = data.get("panel").and_then(Value::as_str).unwrap_or("");
+        let (sw, sh) = sheet_size_for(panel);
+        self.sheet_w = sw;
+        self.sheet_h = sh;
         self.relayout(window, false);
         let _ = self.chrome.focus();
         self.push_state();
@@ -845,6 +1059,7 @@ impl App {
             return;
         }
         self.overlay_open = false;
+        self.switcher_open = false;
         self.find_open = true;
         self.relayout(window, false);
         let _ = self.chrome.focus();
@@ -970,12 +1185,19 @@ impl App {
         } else {
             (title_from_url(&url), None)
         };
-        let idx = self.tabs.len();
-        self.tabs.push(Tab::new(id, url, title, favicon));
+        // Si el ajuste está activo, la pestaña nueva nace junto a la actual.
+        let insert_at = if self.settings.new_tab_after_current && !self.tabs.is_empty() {
+            (self.active + 1).min(self.tabs.len())
+        } else {
+            self.tabs.len()
+        };
+        self.tabs.insert(insert_at, Tab::new(id, url, title, favicon));
+        self.switcher_open = false;
         if activate {
-            self.active = idx;
+            self.active = insert_at;
             self.overlay_open = false;
             self.find_open = false;
+            self.clear_fullscreen_if_not(None);
             self.ensure_active_webview(window);
             self.sync_shield_flags();
             self.relayout(window, true);
@@ -991,6 +1213,8 @@ impl App {
         self.active = idx;
         self.overlay_open = false;
         self.find_open = false;
+        self.switcher_open = false;
+        self.clear_fullscreen_if_not(Some(id));
         self.ensure_active_webview(window);
         self.sync_shield_flags();
         self.relayout(window, true);
@@ -1010,6 +1234,9 @@ impl App {
             return;
         }
         let removed = self.tabs.remove(idx);
+        if self.fullscreen_tab == Some(removed.id) {
+            self.fullscreen_tab = None;
+        }
         if !self.private && is_web_url(&removed.url) {
             self.closed_tabs.push_front(removed.url.clone());
             while self.closed_tabs.len() > 25 {
@@ -1029,6 +1256,8 @@ impl App {
         }
         self.overlay_open = false;
         self.find_open = false;
+        self.switcher_open = false;
+        self.clear_fullscreen_if_not(Some(self.active_tab_id()));
         self.sync_shield_flags();
         self.dirty_session = true;
         self.relayout(window, true);
@@ -1043,6 +1272,7 @@ impl App {
         }
     }
 
+    /// Selector rápido de pestañas (Ctrl+Tab, Ctrl+Shift+Tab o Alt+Tab).
     fn cycle_tab(&mut self, delta: i32, window: &Window) {
         if self.tabs.len() < 2 {
             return;
@@ -1050,7 +1280,17 @@ impl App {
         let len = self.tabs.len() as i32;
         let next = ((self.active as i32 + delta) % len + len) % len;
         let id = self.tabs[next as usize].id;
-        self.activate_tab(id, window);
+        self.active = next as usize;
+        self.overlay_open = false;
+        self.find_open = false;
+        self.switcher_open = true;
+        self.switcher_tick = self.switcher_tick.wrapping_add(1);
+        self.clear_fullscreen_if_not(Some(id));
+        self.ensure_active_webview(window);
+        self.sync_shield_flags();
+        self.dirty_session = true;
+        self.relayout(window, true);
+        self.push_state();
     }
 
     fn reload_active(&mut self) {
@@ -1757,6 +1997,63 @@ impl App {
         }
     }
 
+    fn bg_file_path(&self) -> PathBuf {
+        self.storage.profile_dir().join("newtab-bg.img")
+    }
+
+    /// Elige una imagen local como fondo de la nueva pestaña y la copia al
+    /// perfil (sigue disponible aunque se mueva o borre el archivo original).
+    fn choose_newtab_bg(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("Imágenes", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+            .set_title("Elegir fondo para la nueva pestaña")
+            .pick_file();
+        let Some(path) = picked else { return };
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.toast(&format!("No se pudo leer la imagen: {e}"), "error");
+                return;
+            }
+        };
+        if meta.len() > 16 * 1024 * 1024 {
+            self.toast("La imagen es demasiado grande (máximo 16 MB).", "warn");
+            return;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast(&format!("No se pudo abrir la imagen: {e}"), "error");
+                return;
+            }
+        };
+        let target = self.bg_file_path();
+        if let Some(dir) = target.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Err(e) = fs::write(&target, &bytes) {
+            self.toast(&format!("No se pudo guardar el fondo: {e}"), "error");
+            return;
+        }
+        self.settings.newtab_bg = "image".into();
+        self.storage.save_settings(&self.settings);
+        self.newtab_bg_rev = self.newtab_bg_rev.wrapping_add(1);
+        self.push_state();
+        self.toast("Fondo de nueva pestaña actualizado.", "success");
+    }
+
+    fn remove_newtab_bg(&mut self) {
+        let target = self.bg_file_path();
+        let _ = fs::remove_file(&target);
+        if self.settings.newtab_bg == "image" {
+            self.settings.newtab_bg = "default".into();
+            self.storage.save_settings(&self.settings);
+        }
+        self.newtab_bg_rev = self.newtab_bg_rev.wrapping_add(1);
+        self.push_state();
+        self.toast("Imagen de fondo eliminada.", "info");
+    }
+
     fn open_external(&self, url: &str) {
         let trimmed = url.trim();
         if trimmed.is_empty() {
@@ -1815,6 +2112,14 @@ impl App {
                     self.settings.newtab_style = v.to_string();
                 }
             }
+            if let Some(v) = obj.get("newtab_bg").and_then(Value::as_str) {
+                if matches!(v, "default" | "aurora" | "waves" | "particles" | "stars" | "grid" | "image") {
+                    self.settings.newtab_bg = v.to_string();
+                }
+            }
+            if let Some(v) = obj.get("newtab_bg_dim").and_then(Value::as_u64) {
+                self.settings.newtab_bg_dim = v.min(80) as u8;
+            }
             if let Some(v) = obj.get("download_dir").and_then(Value::as_str) {
                 self.settings.download_dir = v.trim().to_string();
             }
@@ -1826,6 +2131,9 @@ impl App {
                 "https_only",
                 "show_top_sites",
                 "show_newtab_stats",
+                "newtab_bg_animated",
+                "new_tab_after_current",
+                "alt_tab_tabs",
                 "animations",
                 "suggest_tabs",
                 "suggest_bookmarks",
@@ -1842,6 +2150,9 @@ impl App {
                         "https_only" => self.settings.https_only = v,
                         "show_top_sites" => self.settings.show_top_sites = v,
                         "show_newtab_stats" => self.settings.show_newtab_stats = v,
+                        "newtab_bg_animated" => self.settings.newtab_bg_animated = v,
+                        "new_tab_after_current" => self.settings.new_tab_after_current = v,
+                        "alt_tab_tabs" => self.settings.alt_tab_tabs = v,
                         "animations" => self.settings.animations = v,
                         "suggest_tabs" => self.settings.suggest_tabs = v,
                         "suggest_bookmarks" => self.settings.suggest_bookmarks = v,
@@ -1883,6 +2194,7 @@ impl App {
         }
         self.sync_shield_flags();
         self.dirty_session = true;
+        self.relayout(window, false);
         self.push_state();
     }
 
@@ -1912,6 +2224,7 @@ impl App {
         let _ = privacy::apply_tracking_prevention(&self.chrome, self.settings.strict_tracking);
         self.sync_shield_flags();
         self.dirty_session = true;
+        self.relayout(window, false);
         self.push_state();
         self.toast("Ajustes restablecidos a los valores de fábrica.", "success");
     }
@@ -2043,6 +2356,26 @@ impl App {
             }
             AppEvent::UpdateChecked(result) => self.handle_update_checked(result),
             AppEvent::UpdateDownloaded(result) => self.handle_update_downloaded(result),
+            AppEvent::FullScreenChanged { tab_id, fullscreen } => {
+                let active_id = self.active_tab_id();
+                if fullscreen {
+                    if tab_id == active_id {
+                        self.fullscreen_tab = Some(tab_id);
+                        self.overlay_open = false;
+                        self.switcher_open = false;
+                        self.find_open = false;
+                    }
+                } else if self.fullscreen_tab == Some(tab_id) {
+                    self.fullscreen_tab = None;
+                }
+                self.relayout(window, false);
+                self.push_state();
+            }
+            AppEvent::AltTab { backwards } => {
+                if self.settings.alt_tab_tabs {
+                    self.cycle_tab(if backwards { -1 } else { 1 }, window);
+                }
+            }
         }
     }
 
@@ -2293,6 +2626,8 @@ impl App {
             "profiles" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "profiles" })),
             "import" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "import" })),
             "find" => self.open_find(window),
+            "fullscreen" => self.dispatch_shortcut("toggle_fullscreen", window),
+            "switcher_end" => self.dispatch_shortcut("switcher_end", window),
             "find_next" => {
                 if self.find_open {
                     if let Some((query, backwards)) = self.last_find.clone() {
@@ -2316,6 +2651,27 @@ impl App {
             }
             "private_window" => self.open_private_window(),
             "toggle_reader" => self.toggle_reader(window),
+            "toggle_fullscreen" => {
+                if self.window_fullscreen || self.fullscreen_tab.is_some() {
+                    self.window_fullscreen = false;
+                    if let Some(id) = self.fullscreen_tab.take() {
+                        if let Some(wv) = self.find_webview(id) {
+                            let _ = wv.evaluate_script(JS_EXIT_FULLSCREEN);
+                        }
+                    }
+                } else {
+                    self.window_fullscreen = true;
+                }
+                self.relayout(window, true);
+                self.push_state();
+            }
+            "switcher_end" => {
+                if self.switcher_open {
+                    self.switcher_open = false;
+                    self.relayout(window, true);
+                    self.push_state();
+                }
+            }
             _ if action.starts_with("tab_") => {
                 if let Ok(n) = action[4..].parse::<usize>() {
                     if n >= 1 && n <= self.tabs.len() {
@@ -2389,18 +2745,38 @@ impl App {
                 self.overlay_open = open;
                 if open {
                     self.find_open = false;
+                    self.switcher_open = false;
+                    self.panel_sheet = value.get("sheet").and_then(Value::as_bool).unwrap_or(true);
+                    if let Some(w) = value.get("w").and_then(Value::as_f64) {
+                        self.sheet_w = w.clamp(320.0, 1400.0);
+                    }
+                    if let Some(h) = value.get("h").and_then(Value::as_f64) {
+                        self.sheet_h = h.clamp(240.0, 1100.0);
+                    }
                     self.relayout(window, false);
                     let _ = self.chrome.focus();
                 } else {
+                    self.panel_sheet = false;
                     self.relayout(window, true);
                 }
                 self.push_state();
             }
+            "switcher_hide" => {
+                if self.switcher_open {
+                    self.switcher_open = false;
+                    self.relayout(window, true);
+                    self.push_state();
+                }
+            }
             "focus_content" => {
                 self.overlay_open = false;
+                self.switcher_open = false;
+                self.panel_sheet = false;
                 self.relayout(window, true);
                 self.push_state();
             }
+            "choose_newtab_bg" => self.choose_newtab_bg(),
+            "remove_newtab_bg" => self.remove_newtab_bg(),
             "find_close" => {
                 self.set_find_open(window, false);
                 self.last_find = None;

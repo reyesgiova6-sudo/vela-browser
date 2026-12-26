@@ -59,7 +59,7 @@ fn main() {
     if opts.help {
         show_message(
             "Vela — navegador minimalista y privado",
-            "Uso:\n  vela [url o búsqueda...]\n  vela --private [url...]\n  vela --profile <id> [url...]\n\nOpciones:\n  -p, --private     Abre una ventana privada aislada\n  --profile <id>    Abre un perfil concreto (ver panel Perfiles)\n  -V, --version     Muestra la versión\n  -h, --help        Muestra esta ayuda\n\nAtajos:\n  Ctrl+T nueva pestaña · Ctrl+W cerrar · Ctrl+L dirección\n  Ctrl+K comandos · Ctrl+F buscar · Ctrl+Shift+T recuperar pestaña\n  Ctrl+D favorito · Ctrl+H historial · Ctrl+J descargas\n  Ctrl+, ajustes · Ctrl+Mayús+N ventana privada",
+            "Uso:\n  vela [url o búsqueda...]\n  vela --private [url...]\n  vela --profile <id> [url...]\n\nOpciones:\n  -p, --private     Abre una ventana privada aislada\n  --profile <id>    Abre un perfil concreto (ver panel Perfiles)\n  -V, --version     Muestra la versión\n  -h, --help        Muestra esta ayuda\n\nAtajos:\n  Ctrl+T nueva pestaña · Ctrl+W cerrar · Ctrl+L dirección\n  Ctrl+K comandos · Ctrl+F buscar · Ctrl+Shift+T recuperar pestaña\n  Ctrl+Tab selector de pestañas · Ctrl+D favorito\n  Ctrl+H historial · Ctrl+J descargas · Ctrl+, ajustes\n  F11 pantalla completa · Ctrl+Mayús+N ventana privada\n  Alt+Tab entre pestañas: actívalo en Ajustes → Pestañas y navegación",
         );
         return;
     }
