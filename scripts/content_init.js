@@ -264,16 +264,20 @@
     [class*="ad-slot"], [id*="ad-slot"] { display: none !important; }
   `;
   let cosmeticStyle = null;
+  let cosmeticWanted = true;
   function setCosmetic(on) {
     try {
+      cosmeticWanted = !!on;
       if (on) {
         if (!cosmeticStyle) {
           cosmeticStyle = document.getElementById('__vela_cosmetic');
           if (!cosmeticStyle) {
+            const parent = document.head || document.documentElement;
+            if (!parent) return;
             cosmeticStyle = document.createElement('style');
             cosmeticStyle.id = '__vela_cosmetic';
             cosmeticStyle.textContent = COSMETIC_CSS;
-            (document.head || document.documentElement).appendChild(cosmeticStyle);
+            parent.appendChild(cosmeticStyle);
           }
         }
         cosmeticStyle.disabled = false;
@@ -282,6 +286,11 @@
       }
     } catch (_) { /* nada */ }
   }
+  // Activo por defecto; Rust lo desactiva solo si el escudo está apagado en el sitio.
+  setCosmetic(true);
+  document.addEventListener('DOMContentLoaded', () => {
+    if (cosmeticWanted) setCosmetic(true);
+  }, { once: true });
   try {
     Object.defineProperty(window, '__velaSetCosmetic', {
       value: setCosmetic, writable: false, configurable: false, enumerable: false

@@ -27,6 +27,15 @@ use app::{App, AppEvent};
 /// La función no retorna mientras la ventana esté abierta; el proceso termina
 /// cuando se cierra la última pestaña o la ventana.
 pub fn run_gui(private: bool, initial_urls: Vec<String>) -> Result<(), String> {
+    // Identidad propia en la barra de tareas (también cuando se hospeda la DLL
+    // desde Python u otro anfitrión de pruebas).
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from("Nexo.Vela.Browser"));
+    }
+
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let icon = Icon::from_rgba(
         include_bytes!("../assets/icon_64.rgba").to_vec(),

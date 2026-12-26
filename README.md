@@ -1,5 +1,9 @@
 # Vela
 
+<p align="center">
+  <img src="assets/icon.png" alt="Icono de Vela" width="104">
+</p>
+
 > **Navega ligero. Vive sin ruido.**
 > Un navegador minimalista y privado para Windows, con shell nativo en **Rust** y motor **WebView2**.
 
@@ -268,6 +272,8 @@ python scripts\make_icon.py
 ```
 
 El workflow de GitHub Actions (`.github/workflows/build.yml`) ejecuta `cargo test --release --locked`, compila, empaqueta `dist/Vela-windows-x64.zip`, lo sube como artefacto y, al empujar un tag `v*`, crea una Release con el ZIP.
+
+El artefacto de CI incluye además `vela.dll` (la misma lógica de Vela compilada como biblioteca). Sirve para hospedar Vela desde un proceso de confianza —por ejemplo un pequeño anfitrión en Python— en equipos donde Smart App Control bloquea ejecutables nuevos sin firma. **El `Vela.exe` de la Release no usa Python ni necesita la DLL.**
 
 ### Vista previa de la interfaz sin compilar Rust
 
