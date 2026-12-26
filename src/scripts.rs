@@ -77,7 +77,7 @@ pub fn serve_profile_bg(path: &std::path::Path) -> Response<Cow<'static, [u8]>> 
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
         .body(Cow::Owned(data))
-        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[])));
+        .unwrap_or_else(|_| Response::new(Cow::<'static, [u8]>::Borrowed(&[])));
     response
 }
 
