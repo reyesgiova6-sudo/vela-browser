@@ -740,7 +740,13 @@ impl App {
 
     fn create_webview(&mut self, window: &Window, idx: usize) -> Result<(), String> {
         let tab_id = self.tabs[idx].id;
-        let url = self.tabs[idx].url.clone();
+        let mut url = self.tabs[idx].url.clone();
+        if self.settings.https_only {
+            if let Some(upgraded) = is_upgradable_http(&url) {
+                url = upgraded;
+                self.tabs[idx].url = url.clone();
+            }
+        }
         let tab_priv = self.tabs[idx].privacy.clone();
         let global = self.global_privacy.clone();
         let global_nav = self.global_privacy.clone();
@@ -1131,9 +1137,16 @@ impl App {
     }
 
     fn navigate_active(&mut self, text: &str, window: &Window) {
-        let url = parse_omnibox(text, &self.settings.search_engine);
+        let mut url = parse_omnibox(text, &self.settings.search_engine);
         if url.is_empty() {
             return;
+        }
+        // Con Solo HTTPS, la URL se sube antes de crear/cargar el WebView:
+        // así la navegación inicial ya es https y no se cancela la primera carga.
+        if self.settings.https_only {
+            if let Some(upgraded) = is_upgradable_http(&url) {
+                url = upgraded;
+            }
         }
         let idx = self.active;
         if idx >= self.tabs.len() {
@@ -1174,10 +1187,15 @@ impl App {
     }
 
     fn open_new_tab(&mut self, raw_url: Option<String>, activate: bool, window: &Window) {
-        let url = match raw_url {
+        let mut url = match raw_url {
             Some(raw) if !raw.trim().is_empty() => normalize_target(raw.trim(), &self.settings.search_engine),
             _ => String::new(),
         };
+        if self.settings.https_only {
+            if let Some(upgraded) = is_upgradable_http(&url) {
+                url = upgraded;
+            }
+        }
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let (title, favicon) = if url.is_empty() {
