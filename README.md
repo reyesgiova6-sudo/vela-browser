@@ -73,7 +73,16 @@ dotnet tool install --tool-path .wix wix --version 5.0.2
 .\.wix\wix.exe build installer\Vela.wxs -arch x64 -d Version=0.2.0 -o dist\Vela-windows-x64.msi
 ```
 
-### Opción 3: compilarlo tú mismo
+### Opción 3: MSI con lanzador local (si Smart App Control bloquea `Vela.exe`)
+
+Si Windows muestra «Smart App Control bloqueó esta aplicación» al abrir Vela, es porque el ejecutable no está firmado con un certificado de código. En equipos con **Smart App Control activado y Python 3 instalado** puedes usar **`Vela-windows-x64-local.msi`**:
+
+- Instala en `%LOCALAPPDATA%\Programs\Vela` el motor `vela.dll`, un pequeño anfitrión `Vela-host.py` y un lanzador `Vela.vbs`; los accesos directos pasan por Windows Script Host y Python (procesos firmados que Windows permite) y cargan el mismo motor Rust de Vela.
+- **No sustituye a la solución definitiva**: para que `Vela.exe` funcione en cualquier equipo con Smart App Control hace falta un certificado de firma de código (Authenticode). El MSI normal sigue siendo el recomendado para la mayoría de equipos.
+- El actualizador integrado también funciona en este modo (descarga y reemplaza `vela.dll`).
+- El lanzador busca Python en `%LOCALAPPDATA%\Programs\Python`, `Program Files\Python`, el `PATH` (`pythonw.exe`) o `pyw.exe`.
+
+### Opción 4: compilarlo tú mismo
 
 Requisitos: Windows 10/11, [Rust](https://rustup.rs/) estable (MSVC) y WebView2 Runtime.
 

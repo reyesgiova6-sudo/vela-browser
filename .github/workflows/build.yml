@@ -45,7 +45,8 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           & "$env:RUNNER_TEMP\wix\wix.exe" build installer\Vela.wxs -arch x64 -d Version=$version -o dist\Vela-windows-x64.msi
-          Get-Item dist\Vela-windows-x64.msi | Select-Object Name, Length
+          & "$env:RUNNER_TEMP\wix\wix.exe" build installer\VelaLocal.wxs -arch x64 -d Version=$version -o dist\Vela-windows-x64-local.msi
+          Get-ChildItem dist\*.msi | Select-Object Name, Length
 
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
@@ -60,5 +61,6 @@ jobs:
           files: |
             dist/Vela-windows-x64.zip
             dist/Vela-windows-x64.msi
+            dist/Vela-windows-x64-local.msi
             dist/vela.dll
           generate_release_notes: true

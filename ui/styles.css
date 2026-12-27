@@ -1834,3 +1834,21 @@ html[data-bg-anim="off"] .newtab-bg .grid-floor { animation-play-state: paused !
 .bm-bar-empty { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 .bm-bar-empty > span { display: inline-flex; align-items: center; gap: 5px; }
 .bm-bar-empty .icon { width: 13px; height: 13px; }
+
+/* --- Modo panel: WebView flotante dedicado sobre una página (index.html?panel=1) --- */
+html[data-panel="true"] body { background: var(--surface); }
+html[data-panel="true"] #app { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
+html[data-panel="true"] #chrome,
+html[data-panel="true"] #newtab,
+html[data-panel="true"] #switcher,
+html[data-panel="true"] #toasts { display: none !important; }
+html[data-panel="true"] #stage { flex: 1; height: 100vh; }
+html[data-panel="true"] #overlay { background: var(--surface); padding: 0; }
+html[data-panel="true"] #panel,
+html[data-panel="true"] #panel.panel-narrow,
+html[data-panel="true"] #panel.panel-mid,
+html[data-panel="true"] #panel.panel-wide,
+html[data-panel="true"] #panel.panel-menu { max-width: none; width: 100%; margin: 0; padding: 0; min-height: 0; }
+html[data-panel="true"] .panel-shell { min-height: 0; border: 0; border-radius: 0; box-shadow: none; background: var(--surface); animation: none; overflow: visible; }
+html[data-panel="true"] .panel-head { position: sticky; top: 0; z-index: 5; background: linear-gradient(180deg, var(--surface-2), var(--surface)); border-bottom: 1px solid var(--line); }
+html[data-panel="true"] .panel-body { padding-bottom: 22px; }

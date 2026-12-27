@@ -5,6 +5,10 @@
 (() => {
   'use strict';
 
+  // El mismo index.html/app.js se usa en la interfaz principal y en el WebView
+  // ligero de paneles flotantes (index.html?panel=1).
+  const PANEL_MODE = /[?&]panel=1(?:&|$)/.test(location.search || '');
+
   const REPO_URL = 'https://github.com/reyesgiova6-sudo/vela-browser';
   const MAX_HISTORY_ROWS = 300;
   const ENGINES_FALLBACK = [
@@ -25,9 +29,9 @@
 
   // Tamaño lógico de la tarjeta flotante de cada panel sobre una página.
   const PANEL_SIZES = {
-    menu: [440, 660], commands: [800, 640], shield: [800, 780], shortcuts: [840, 740],
-    about: [760, 700], import: [920, 780], profiles: [980, 800], settings: [1040, 880],
-    history: [920, 780], bookmarks: [920, 780], downloads: [920, 780], default: [940, 780]
+    menu: [410, 660], commands: [700, 560], shield: [720, 760], shortcuts: [760, 700],
+    about: [640, 640], import: [800, 740], profiles: [860, 760], settings: [880, 820],
+    history: [800, 740], bookmarks: [800, 740], downloads: [800, 740], default: [800, 740]
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -121,6 +125,7 @@
     ntQuery: '',
     switcherTimer: 0,
     bgKey: '',
+    lastPanelReq: null,
     confirm: null,
     dragTabId: null,
     dropTargetId: null,
@@ -267,6 +272,17 @@
   }
 
   function updateView() {
+    if (PANEL_MODE) {
+      els.app.dataset.panel = 'true';
+      els.app.dataset.full = 'true';
+      els.app.dataset.view = 'overlay';
+      els.app.dataset.sheet = 'false';
+      els.stage.hidden = false;
+      els.overlay.hidden = !ui.overlay;
+      els.newtab.hidden = true;
+      els.switcher.hidden = true;
+      return;
+    }
     const active = activeTab();
     const showSwitcher = !!state.switcherOpen && !ui.overlay;
     const showOverlay = !!ui.overlay;
@@ -902,8 +918,39 @@
   // ---------------------------------------------------------------------------
   // Overlay: apertura/cierre y paneles
   // ---------------------------------------------------------------------------
+  function schedulePanelSize() {
+    if (!PANEL_MODE || !ui.overlay || ui.overlay === 'omnibox') return;
+    requestAnimationFrame(() => {
+      const name = ui.overlay;
+      if (!name || name === 'omnibox') return;
+      const shell = document.querySelector('#panel .panel-shell');
+      if (!shell) return;
+      const head = shell.querySelector('.panel-head');
+      const body = shell.querySelector('.panel-body');
+      const natural = Math.ceil((head ? head.offsetHeight : 0) + (body ? body.scrollHeight : 0) + 2);
+      const size = PANEL_SIZES[name] || PANEL_SIZES.default;
+      const w = size[0];
+      const h = Math.max(150, natural);
+      const last = ui.lastPanelReq;
+      if (last && last.w === w && Math.abs(last.h - h) <= 2) return;
+      ui.lastPanelReq = { w, h };
+      ipc({ cmd: 'panel_size', w, h });
+    });
+  }
+
   function openOverlay(name, opts = {}) {
     if (!name) return;
+    const size = PANEL_SIZES[name] || PANEL_SIZES.default;
+    const panelMsg = { cmd: 'overlay', open: true, panel: name, sheet: name !== 'omnibox', w: size[0], h: size[1], section: opts.section || null, create: !!opts.create };
+    if (!PANEL_MODE) {
+      const active = activeTab();
+      // Sobre una página, los paneles se abren en su propio WebView flotante:
+      // la interfaz principal conserva pestañas, barra y página.
+      if (name !== 'omnibox' && active && !isNewtab(active)) {
+        ipc(panelMsg);
+        return;
+      }
+    }
     const prev = ui.overlay;
     ui.overlay = name;
     ui.overlayHoldUntil = Date.now() + 650;
@@ -924,10 +971,7 @@
     ui.openCreateProfile = !!opts.create;
     if (name === 'history' || name === 'bookmarks' || name === 'commands') ipc({ cmd: 'get_history' });
     if (name === 'omnibox') closeNewtabDrop();
-    if (!state.overlayOpen || prev !== name) {
-      const size = PANEL_SIZES[name] || PANEL_SIZES.default;
-      ipc({ cmd: 'overlay', open: true, sheet: name !== 'omnibox', w: size[0], h: size[1] });
-    }
+    if (!state.overlayOpen || prev !== name) ipc(panelMsg);
     renderOverlay({ focus: true, select: opts.select !== false });
     if (name === 'import') ipc({ cmd: 'get_import_sources' });
     updateView();
@@ -974,6 +1018,10 @@
       renderPanel(ui.overlay, opts);
     }
     updateView();
+    if (PANEL_MODE) {
+      schedulePanelSize();
+      setTimeout(schedulePanelSize, 120);
+    }
   }
 
   function renderOmniPanel(reset = true) {
@@ -2701,6 +2749,16 @@
     ui.ready = true;
     ui.lastActiveId = state.activeTabId;
     applyTheme();
+    if (PANEL_MODE) {
+      document.documentElement.dataset.panel = 'true';
+      const p = payload && payload.panel;
+      if (p && p.name && p.open !== false) {
+        openOverlay(p.name, { section: p.section || null, create: !!p.create });
+      } else {
+        updateView();
+      }
+      return;
+    }
     renderTabs();
     renderToolbar(true);
     renderBookmarksBar();
@@ -2724,6 +2782,28 @@
     state.profiles = Array.isArray(state.profiles) ? state.profiles : [];
     state.history = history;
     applyTheme();
+
+    if (PANEL_MODE) {
+      if (ui.overlay && !state.overlayOpen) closeOverlayLocal();
+      if (ui.overlay) {
+        if (ui.overlay === 'commands') {
+          // No re-renderizar para no perder lo escrito; se refresca al teclear.
+        } else if (ui.overlay === 'omnibox') {
+          renderOmniPanel(false);
+        } else if (ui.overlay === 'bookmarks') {
+          renderBookmarksList();
+        } else if (ui.overlay === 'history') {
+          // La lista se actualiza con onHistory.
+        } else if (ui.overlay === 'import') {
+          // La lista de fuentes se actualiza con onImportSources / onImportDone.
+        } else {
+          renderPanel(ui.overlay, { focus: false });
+        }
+        schedulePanelSize();
+      }
+      updateView();
+      return;
+    }
 
     const activeChanged = state.activeTabId !== prevActive;
     if (activeChanged) ui.lastActiveId = state.activeTabId;
@@ -2781,6 +2861,7 @@
     state.history = Array.isArray(items) ? items : [];
     if (ui.overlay === 'history') renderHistoryList();
     else if (ui.overlay === 'omnibox') renderOmniPanel(false);
+    if (PANEL_MODE) schedulePanelSize();
   }
 
   function onEvent(evt) {
@@ -2827,5 +2908,10 @@
   window.__vela = { onInit, onState, onHistory, onEvent, onCommand, onFindResult, onImportSources, onImportDone };
 
   // Arranque: pedimos el estado inicial a Rust.
-  ipc({ cmd: 'ready' });
+  if (PANEL_MODE) {
+    setInterval(() => { if (ui.overlay) schedulePanelSize(); }, 400);
+    ipc({ cmd: 'panel_ready' });
+  } else {
+    ipc({ cmd: 'ready' });
+  }
 })();

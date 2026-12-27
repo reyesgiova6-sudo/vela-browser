@@ -38,6 +38,7 @@ pub const FIND_H: f64 = 46.0;
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     ChromeIpc(String),
+    PanelIpc(String),
     ContentIpc(u64, String),
     PageLoad {
         tab_id: u64,
@@ -152,6 +153,8 @@ impl Tab {
 pub struct App {
     // Los WebViews deben destruirse antes que el WebContext.
     pub tabs: Vec<Tab>,
+    /// WebView ligero para paneles flotantes sobre una página (misma UI, modo panel).
+    pub panel_wv: Option<WebView>,
     pub chrome: WebView,
     pub context: WebContext,
 
@@ -189,6 +192,11 @@ pub struct App {
     pub panel_sheet: bool,
     pub sheet_w: f64,
     pub sheet_h: f64,
+    /// Nombre del panel abierto y si vive en el WebView de paneles.
+    pub panel_name: String,
+    pub panel_section: Option<String>,
+    pub panel_create: bool,
+    pub panel_ready: bool,
     /// Selector rápido de pestañas (Ctrl+Tab / Alt+Tab).
     pub switcher_open: bool,
     pub switcher_tick: u64,
@@ -405,6 +413,7 @@ impl App {
 
         let app = Self {
             tabs,
+            panel_wv: None,
             chrome,
             context,
             storage,
@@ -437,6 +446,10 @@ impl App {
             panel_sheet: false,
             sheet_w: 940.0,
             sheet_h: 760.0,
+            panel_name: String::new(),
+            panel_section: None,
+            panel_create: false,
+            panel_ready: false,
             switcher_open: false,
             switcher_tick: 0,
             fullscreen_tab: None,
@@ -496,11 +509,37 @@ impl App {
             .and_then(|t| t.webview.as_ref())
     }
 
-    fn full_chrome(&self) -> bool {
+    fn panel_float_active(&self) -> bool {
         self.overlay_open
+            && !self.panel_name.is_empty()
+            && self.panel_name != "omnibox"
+            && self.active_tab().map(|t| !t.is_newtab()).unwrap_or(false)
+    }
+
+    fn full_chrome(&self) -> bool {
+        (self.overlay_open && !self.panel_float_active())
             || self.switcher_open
             || self.active_tab().map(|t| t.is_newtab()).unwrap_or(true)
     }
+
+    /// Sube el WebView del panel flotante por encima de la página.
+    #[cfg(target_os = "windows")]
+    fn raise_panel(&self) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        if let Some(wv) = &self.panel_wv {
+            unsafe {
+                let controller = wv.controller();
+                let mut hwnd = HWND::default();
+                if controller.ParentWindow(&mut hwnd).is_ok() {
+                    let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn raise_panel(&self) {}
 
     /// Sube el WebView de la interfaz por encima de los WebViews de página.
     /// Solo se usa con la tarjeta flotante, que se superpone a la página.
@@ -558,10 +597,12 @@ impl App {
     /// Ajusta posiciones y visibilidad de los WebViews según el modo actual.
     ///
     /// Modos:
-    /// - Normal: interfaz arriba (cabecera) y página debajo.
-    /// - Overlay de nueva pestaña / omnibox / paleta: interfaz a pantalla completa.
-    /// - Panel flotante o selector de pestañas sobre una página: la página ocupa
-    ///   toda la ventana y la interfaz es una tarjeta centrada encima.
+    /// - Normal: interfaz arriba (cabecera + barra de favoritos) y página debajo.
+    /// - Overlay de nueva pestaña u omnibox: interfaz a pantalla completa.
+    /// - Panel flotante sobre una página: la interfaz sigue arriba y el panel se
+    ///   dibuja en su propio WebView (modo panel) como tarjeta anclada a la
+    ///   derecha bajo la barra, con la página visible alrededor.
+    /// - Selector de pestañas: tarjeta flotante en la interfaz.
     /// - Pantalla completa de página (vídeo) o F11: solo la página, sin interfaz.
     pub fn relayout(&mut self, window: &Window, focus_content: bool) {
         let size = window.inner_size();
@@ -590,8 +631,8 @@ impl App {
 
         let overlay = self.overlay_open;
         let switcher = self.switcher_open;
-        let full = overlay || switcher || active_is_newtab;
-        let sheet_panel = overlay && self.panel_sheet && !active_is_newtab;
+        let panel_float = self.panel_float_active();
+        let full = (overlay && !panel_float) || switcher || active_is_newtab;
         let sheet_switcher = switcher && !overlay && !active_is_newtab;
         let immersive = !overlay && !switcher && !active_is_newtab && (page_fs || win_fs);
         let scale = self.scale_factor;
@@ -600,6 +641,9 @@ impl App {
         if immersive {
             // Solo la página, a pantalla completa real (cubre barra de tareas).
             let _ = self.chrome.set_visible(false);
+            if let Some(pwv) = &self.panel_wv {
+                let _ = pwv.set_visible(false);
+            }
             for (i, tab) in self.tabs.iter().enumerate() {
                 if let Some(wv) = &tab.webview {
                     if i == active && !tab.url.is_empty() {
@@ -623,16 +667,14 @@ impl App {
 
         let _ = self.chrome.set_visible(true);
 
-        if sheet_panel || sheet_switcher {
-            // Tarjeta flotante centrada; la página sigue visible alrededor.
+        if sheet_switcher {
+            // Selector de pestañas como tarjeta centrada; la página sigue visible.
+            if let Some(pwv) = &self.panel_wv {
+                let _ = pwv.set_visible(false);
+            }
             let margin = (28.0 * scale).round() as i32;
-            let (want_w, want_h) = if sheet_panel {
-                (self.sheet_w, self.sheet_h)
-            } else {
-                (620.0, 480.0)
-            };
-            let sw = ((want_w * scale).round() as i32).min(w - 2 * margin).max(320.min(w));
-            let sh = ((want_h * scale).round() as i32).min(h - 2 * margin).max(220.min(h));
+            let sw = ((620.0 * scale).round() as i32).min(w - 2 * margin).max(320.min(w));
+            let sh = ((480.0 * scale).round() as i32).min(h - 2 * margin).max(220.min(h));
             let x = ((w - sw) / 2).max(0);
             let y = ((h - sh) / 2).max(0);
             let _ = self.chrome.set_bounds(Rect {
@@ -684,9 +726,37 @@ impl App {
                 }
             }
         }
+
+        // Panel flotante (Ajustes, Escudo, Favoritos…) anclado a la derecha bajo
+        // la barra de direcciones, sin ocultar la barra ni la página.
+        if panel_float {
+            if let Some(pwv) = &self.panel_wv {
+                let margin = (12.0 * scale).round() as i32;
+                let top = (chrome_h + (8.0 * scale).round() as i32).min((h - 140).max(0));
+                let avail_h = (h - top - margin).max(140);
+                let max_h = ((avail_h as f64) * 0.88).round() as i32;
+                let pw = ((self.sheet_w * scale).round() as i32)
+                    .min(w - 2 * margin)
+                    .max(340.min(w));
+                let ph = ((self.sheet_h * scale).round() as i32)
+                    .min(max_h)
+                    .max(150.min(avail_h));
+                let px = (w - pw - margin).max(0);
+                let _ = pwv.set_bounds(Rect {
+                    position: PhysicalPosition::new(px, top).into(),
+                    size: PhysicalSize::new(pw.max(1), ph.max(1)).into(),
+                });
+                let _ = pwv.set_visible(true);
+                self.raise_panel();
+                let _ = pwv.focus();
+            }
+        } else if let Some(pwv) = &self.panel_wv {
+            let _ = pwv.set_visible(false);
+        }
+
         if full {
             let _ = self.chrome.focus();
-        } else if focus_content && active_visible {
+        } else if focus_content && active_visible && !panel_float {
             if let Some(wv) = self.active_webview() {
                 let _ = wv.focus();
             }
@@ -706,6 +776,10 @@ impl App {
                 if let Some(wv) = &tab.webview {
                     let _ = wv.set_theme(wry_theme(dark));
                 }
+            }
+            if let Some(pwv) = &self.panel_wv {
+                let _ = pwv.set_theme(wry_theme(dark));
+                let _ = pwv.set_background_color(bg_rgba(dark));
             }
             self.push_state();
         }
@@ -1024,11 +1098,38 @@ impl App {
         })
     }
 
-    pub fn push_state(&self) {
-        if !self.chrome_ready {
+    fn call_panel(&self, method: &str, payload: &Value) {
+        if !self.panel_ready {
             return;
         }
-        self.call_chrome("onState", &self.build_state());
+        if let Some(wv) = &self.panel_wv {
+            let json = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
+            let _ = wv.evaluate_script(&format!(
+                "window.__vela && typeof window.__vela.{method} === 'function' && window.__vela.{method}({json});"
+            ));
+        }
+    }
+
+    fn call_panel_command(&self, command: &str, data: Value) {
+        if !self.panel_ready {
+            return;
+        }
+        if let Some(wv) = &self.panel_wv {
+            let c = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".into());
+            let d = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
+            let _ = wv.evaluate_script(&format!(
+                "window.__vela && typeof window.__vela.onCommand === 'function' && window.__vela.onCommand({c}, {d});"
+            ));
+        }
+    }
+
+    pub fn push_state(&self) {
+        if self.chrome_ready {
+            self.call_chrome("onState", &self.build_state());
+        }
+        if self.panel_wv.is_some() && self.panel_ready {
+            self.call_panel("onState", &self.build_state());
+        }
     }
 
     fn send_init(&self) {
@@ -1039,26 +1140,186 @@ impl App {
         self.call_chrome("onInit", &payload);
     }
 
-    fn send_history(&self) {
-        self.call_chrome("onHistory", &json!(self.history));
+    fn send_init_to_panel(&self) {
+        let mut payload = self.build_state();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("history".into(), json!(self.history));
+            obj.insert(
+                "panel".into(),
+                json!({
+                    "name": self.panel_name,
+                    "section": self.panel_section,
+                    "create": self.panel_create,
+                    "open": self.overlay_open && self.panel_float_active(),
+                }),
+            );
+        }
+        self.call_panel("onInit", &payload);
     }
 
-    fn open_chrome_overlay(&mut self, window: &Window, command: &str, data: Value) {
+    fn send_history(&self) {
+        self.call_chrome("onHistory", &json!(self.history));
+        if self.panel_wv.is_some() && self.panel_ready {
+            self.call_panel("onHistory", &json!(self.history));
+        }
+    }
+
+    fn hide_panel_webview(&mut self) {
+        if let Some(wv) = &self.panel_wv {
+            let _ = wv.set_visible(false);
+        }
+    }
+
+    /// Crea (una sola vez) el WebView que aloja los paneles flotantes sobre páginas.
+    fn ensure_panel_webview(&mut self, window: &Window) {
+        if self.panel_wv.is_some() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let dark = resolve_dark(&self.settings.theme, window);
+        let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_custom_protocol("vela".into(), |_id, request| {
+                scripts::serve_asset(request.uri().path())
+            })
+            .with_url("http://vela.localhost/index.html?panel=1")
+            .with_bounds(Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(1, 1).into(),
+            })
+            .with_visible(false)
+            .with_background_color(bg_rgba(dark))
+            .with_theme(wry_theme(dark))
+            .with_browser_accelerator_keys(false)
+            .with_focused(false)
+            .with_ipc_handler(move |request| {
+                let _ = proxy.send_event(AppEvent::PanelIpc(request.body().clone()));
+            });
+        match builder.build_as_child(window) {
+            Ok(wv) => {
+                self.panel_wv = Some(wv);
+                self.panel_ready = false;
+            }
+            Err(err) => eprintln!("[vela] no se pudo crear el panel flotante: {err}"),
+        }
+    }
+
+    /// Abre un panel: en el WebView flotante si hay una página activa, o a
+    /// pantalla completa en la interfaz principal si es la nueva pestaña.
+    fn open_panel_request(
+        &mut self,
+        panel: &str,
+        section: Option<String>,
+        create: bool,
+        window: &Window,
+    ) {
         self.overlay_open = true;
         self.find_open = false;
         self.switcher_open = false;
-        // El omnibox necesita la barra de direcciones (pantalla completa de la
-        // interfaz). El resto de paneles flotan sobre la página si la hay.
-        let is_omnibox = command == "focus_url";
-        self.panel_sheet = !is_omnibox;
-        let panel = data.get("panel").and_then(Value::as_str).unwrap_or("");
+        self.panel_name = panel.to_string();
+        self.panel_section = section.clone();
+        self.panel_create = create;
+        let active_is_newtab = self.active_tab().map(|t| t.is_newtab()).unwrap_or(true);
         let (sw, sh) = sheet_size_for(panel);
         self.sheet_w = sw;
         self.sheet_h = sh;
+        if active_is_newtab {
+            self.panel_sheet = false;
+            self.hide_panel_webview();
+            self.relayout(window, false);
+            let _ = self.chrome.focus();
+            self.push_state();
+            self.command(
+                "open_panel",
+                json!({ "panel": panel, "section": section, "create": create }),
+            );
+        } else {
+            self.panel_sheet = true;
+            self.ensure_panel_webview(window);
+            self.relayout(window, false);
+            self.push_state();
+            if self.panel_ready {
+                self.call_panel_command(
+                    "open_panel",
+                    json!({ "panel": panel, "section": section, "create": create }),
+                );
+            }
+        }
+    }
+
+    /// Omnibox: siempre en la interfaz principal (necesita la barra de direcciones).
+    fn open_omnibox(&mut self, window: &Window) {
+        self.overlay_open = true;
+        self.find_open = false;
+        self.switcher_open = false;
+        self.panel_name = "omnibox".into();
+        self.panel_section = None;
+        self.panel_create = false;
+        self.panel_sheet = false;
+        self.hide_panel_webview();
         self.relayout(window, false);
         let _ = self.chrome.focus();
         self.push_state();
-        self.command(command, data);
+        self.command("focus_url", json!({}));
+    }
+
+    fn handle_panel_ipc(&mut self, raw: &str, window: &Window) {
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let cmd = value.get("cmd").and_then(Value::as_str).unwrap_or("");
+        match cmd {
+            "panel_ready" => {
+                self.panel_ready = true;
+                self.send_init_to_panel();
+            }
+            "panel_size" => {
+                if let Some(w) = value.get("w").and_then(Value::as_f64) {
+                    self.sheet_w = w.clamp(340.0, 1200.0);
+                }
+                if let Some(h) = value.get("h").and_then(Value::as_f64) {
+                    self.sheet_h = h.clamp(140.0, 1600.0);
+                }
+                if self.panel_float_active() {
+                    self.relayout(window, false);
+                }
+            }
+            "overlay" => {
+                let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
+                if open {
+                    if let Some(panel) = value.get("panel").and_then(Value::as_str) {
+                        if !panel.is_empty() {
+                            self.panel_name = panel.to_string();
+                        }
+                    }
+                    self.overlay_open = true;
+                    self.find_open = false;
+                    self.switcher_open = false;
+                    self.panel_sheet = true;
+                    self.panel_section = value
+                        .get("section")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string());
+                    self.panel_create = value.get("create").and_then(Value::as_bool).unwrap_or(false);
+                    if let Some(w) = value.get("w").and_then(Value::as_f64) {
+                        self.sheet_w = w.clamp(320.0, 1400.0);
+                    }
+                    if let Some(h) = value.get("h").and_then(Value::as_f64) {
+                        self.sheet_h = h.clamp(140.0, 1600.0);
+                    }
+                    if self.panel_float_active() {
+                        self.relayout(window, false);
+                    }
+                    self.push_state();
+                } else {
+                    self.overlay_open = false;
+                    self.panel_sheet = false;
+                    self.hide_panel_webview();
+                    self.relayout(window, true);
+                    self.push_state();
+                }
+            }
+            _ => self.handle_chrome_ipc(raw, window),
+        }
     }
 
     fn open_find(&mut self, window: &Window) {
@@ -2210,6 +2471,10 @@ impl App {
                     let _ = wv.set_background_color(bg_rgba(dark));
                 }
             }
+            if let Some(pwv) = &self.panel_wv {
+                let _ = pwv.set_theme(wry_theme(dark));
+                let _ = pwv.set_background_color(bg_rgba(dark));
+            }
         }
         if let Err(err) = privacy::apply_tracking_prevention(&self.chrome, self.settings.strict_tracking) {
             eprintln!("[vela] {err}");
@@ -2271,6 +2536,7 @@ impl App {
     pub fn handle_event(&mut self, event: AppEvent, window: &Window) {
         match event {
             AppEvent::ChromeIpc(raw) => self.handle_chrome_ipc(&raw, window),
+            AppEvent::PanelIpc(raw) => self.handle_panel_ipc(&raw, window),
             AppEvent::ContentIpc(tab_id, raw) => self.handle_content_ipc(tab_id, &raw, window),
             AppEvent::PageLoad {
                 tab_id,
@@ -2636,17 +2902,17 @@ impl App {
             "reload" => self.reload_active(),
             "stop" => self.stop_active(),
             "toggle_bookmark" => self.toggle_bookmark(),
-            "focus_url" => self.open_chrome_overlay(window, "focus_url", json!({})),
-            "commands" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "commands" })),
-            "history" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "history" })),
-            "bookmarks" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "bookmarks" })),
-            "downloads" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "downloads" })),
-            "settings" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "settings" })),
-            "clear_data" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "settings", "section": "privacy" })),
-            "shield" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shield" })),
-            "shortcuts" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "shortcuts" })),
-            "profiles" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "profiles" })),
-            "import" => self.open_chrome_overlay(window, "open_panel", json!({ "panel": "import" })),
+            "focus_url" => self.open_omnibox(window),
+            "commands" => self.open_panel_request("commands", None, false, window),
+            "history" => self.open_panel_request("history", None, false, window),
+            "bookmarks" => self.open_panel_request("bookmarks", None, false, window),
+            "downloads" => self.open_panel_request("downloads", None, false, window),
+            "settings" => self.open_panel_request("settings", None, false, window),
+            "clear_data" => self.open_panel_request("settings", Some("privacy".into()), false, window),
+            "shield" => self.open_panel_request("shield", None, false, window),
+            "shortcuts" => self.open_panel_request("shortcuts", None, false, window),
+            "profiles" => self.open_panel_request("profiles", None, false, window),
+            "import" => self.open_panel_request("import", None, false, window),
             "find" => self.open_find(window),
             "fullscreen" => self.dispatch_shortcut("toggle_fullscreen", window),
             "switcher_end" => self.dispatch_shortcut("switcher_end", window),
@@ -2764,24 +3030,63 @@ impl App {
             "toggle_bookmark" => self.toggle_bookmark(),
             "overlay" => {
                 let open = value.get("open").and_then(Value::as_bool).unwrap_or(false);
-                self.overlay_open = open;
                 if open {
-                    self.find_open = false;
-                    self.switcher_open = false;
-                    self.panel_sheet = value.get("sheet").and_then(Value::as_bool).unwrap_or(true);
-                    if let Some(w) = value.get("w").and_then(Value::as_f64) {
-                        self.sheet_w = w.clamp(320.0, 1400.0);
+                    let panel = value.get("panel").and_then(Value::as_str).unwrap_or("").to_string();
+                    let section = value.get("section").and_then(Value::as_str).map(|s| s.to_string());
+                    let create = value.get("create").and_then(Value::as_bool).unwrap_or(false);
+                    let active_is_newtab = self.active_tab().map(|t| t.is_newtab()).unwrap_or(true);
+                    let use_panel = !panel.is_empty() && panel != "omnibox" && !active_is_newtab;
+                    if use_panel {
+                        self.overlay_open = true;
+                        self.find_open = false;
+                        self.switcher_open = false;
+                        self.panel_name = panel;
+                        self.panel_section = section;
+                        self.panel_create = create;
+                        self.panel_sheet = true;
+                        if let Some(w) = value.get("w").and_then(Value::as_f64) {
+                            self.sheet_w = w.clamp(320.0, 1400.0);
+                        }
+                        if let Some(h) = value.get("h").and_then(Value::as_f64) {
+                            self.sheet_h = h.clamp(140.0, 1600.0);
+                        }
+                        self.ensure_panel_webview(window);
+                        self.relayout(window, false);
+                        self.push_state();
+                        if self.panel_ready {
+                            let data = json!({
+                                "panel": self.panel_name,
+                                "section": self.panel_section,
+                                "create": self.panel_create,
+                            });
+                            self.call_panel_command("open_panel", data);
+                        }
+                    } else {
+                        self.overlay_open = true;
+                        self.find_open = false;
+                        self.switcher_open = false;
+                        self.panel_name = panel;
+                        self.panel_section = section;
+                        self.panel_create = create;
+                        self.hide_panel_webview();
+                        self.panel_sheet = value.get("sheet").and_then(Value::as_bool).unwrap_or(true);
+                        if let Some(w) = value.get("w").and_then(Value::as_f64) {
+                            self.sheet_w = w.clamp(320.0, 1400.0);
+                        }
+                        if let Some(h) = value.get("h").and_then(Value::as_f64) {
+                            self.sheet_h = h.clamp(240.0, 1100.0);
+                        }
+                        self.relayout(window, false);
+                        let _ = self.chrome.focus();
+                        self.push_state();
                     }
-                    if let Some(h) = value.get("h").and_then(Value::as_f64) {
-                        self.sheet_h = h.clamp(240.0, 1100.0);
-                    }
-                    self.relayout(window, false);
-                    let _ = self.chrome.focus();
                 } else {
+                    self.overlay_open = false;
                     self.panel_sheet = false;
+                    self.hide_panel_webview();
                     self.relayout(window, true);
+                    self.push_state();
                 }
-                self.push_state();
             }
             "switcher_hide" => {
                 if self.switcher_open {
@@ -2794,6 +3099,7 @@ impl App {
                 self.overlay_open = false;
                 self.switcher_open = false;
                 self.panel_sheet = false;
+                self.hide_panel_webview();
                 self.relayout(window, true);
                 self.push_state();
             }
