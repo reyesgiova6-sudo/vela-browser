@@ -480,7 +480,10 @@ fn download_with_key(info: &ReleaseInfo, dll_mode: bool, pubkey_b64: &str) -> Do
     let mut exe_bytes: Option<Vec<u8>> = None;
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else { continue };
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map(|n| n.replace('\\', "/"))
+            .unwrap_or_default();
         let file_name = name.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
         if file_name == "vela.exe" {
             let mut data = Vec::new();
