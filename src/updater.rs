@@ -721,7 +721,8 @@ mod tests {
         let manifest_shared = Arc::new(manifest.into_bytes());
         let sig_shared = Arc::new(format!("{sig_b64}\n").into_bytes());
         let server = std::thread::spawn(move || {
-            for _ in 0..16 {
+            // Peticiones esperadas: latest, zip, sums, firma, dll, sums, firma.
+            for _ in 0..7 {
                 let Ok((mut stream, _)) = listener.accept() else { break };
                 let mut buf = [0u8; 2048];
                 let n = stream.read(&mut buf).unwrap_or(0);
