@@ -22,11 +22,13 @@ jobs:
       - name: Caché de Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Auditoría de dependencias (cargo audit)
-        uses: rustsec/audit-check@v2.0.0
+      - name: Instalar cargo-audit
+        uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          ignore_warnings: true
+          tool: cargo-audit
+
+      - name: Auditoría de dependencias (cargo audit)
+        run: cargo audit
 
       - name: Pruebas
         run: cargo test --release --locked
