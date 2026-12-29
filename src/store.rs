@@ -101,7 +101,7 @@ impl Default for Settings {
             strict_tracking: true,
             restore_session: true,
             send_dnt: true,
-            https_only: false,
+            https_only: true,
             show_top_sites: true,
             show_newtab_stats: true,
             newtab_style: "editorial".into(),

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -281,6 +282,84 @@ fn sheet_size_for(panel: &str) -> (f64, f64) {
 
 const JS_EXIT_FULLSCREEN: &str =
     "try { if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function(){}); } } catch (e) {}";
+
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Exporta los favoritos al formato HTML Netscape que entienden todos los navegadores.
+pub fn bookmarks_to_html(bookmarks: &[Bookmark]) -> String {
+    let mut out = String::from(
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Favoritos de Vela</TITLE>\n<H1>Favoritos de Vela</H1>\n<DL><p>\n",
+    );
+    for b in bookmarks {
+        out.push_str(&format!(
+            "    <DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n",
+            html_escape(&b.url),
+            b.added_at,
+            html_escape(&b.title)
+        ));
+    }
+    out.push_str("</DL><p>\n");
+    out
+}
+
+/// ¿Extensión potencialmente peligrosa (ejecutables, scripts, accesos directos)?
+pub fn is_dangerous_filename(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let Some((_, ext)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "exe" | "msi" | "msp" | "bat" | "cmd" | "com" | "scr" | "ps1" | "psm1" | "vbs" | "vbe"
+            | "js" | "jse" | "wsf" | "wsh" | "hta" | "reg" | "lnk" | "jar" | "apk" | "pif"
+            | "cpl" | "msc" | "dll" | "iso" | "img" | "url"
+    )
+}
+
+fn write_profile_backup(
+    registry: &std::path::Path,
+    root: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<usize, String> {
+    let file = fs::File::create(dest).map_err(|e| format!("no se pudo crear el ZIP: {e}"))?;
+    let mut archive = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut count = 0usize;
+    let mut entries: Vec<(&str, PathBuf)> = vec![("profiles.json", registry.to_path_buf())];
+    for name in [
+        "settings.json",
+        "bookmarks.json",
+        "history.json",
+        "downloads.json",
+        "stats.json",
+        "session.json",
+        "newtab-bg.img",
+    ] {
+        entries.push((name, root.join(name)));
+    }
+    for (name, path) in entries {
+        let Ok(data) = fs::read(&path) else { continue };
+        archive
+            .start_file(name, options)
+            .map_err(|e| format!("no se pudo escribir {name}: {e}"))?;
+        archive
+            .write_all(&data)
+            .map_err(|e| format!("no se pudo escribir {name}: {e}"))?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err("no hay datos del perfil para respaldar.".into());
+    }
+    archive.finish().map_err(|e| format!("no se pudo cerrar el ZIP: {e}"))?;
+    Ok(count)
+}
 
 impl App {
     pub fn new(
@@ -2278,6 +2357,38 @@ impl App {
         }
     }
 
+    fn export_bookmarks(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("HTML", &["html", "htm"])
+            .set_file_name("vela-favoritos.html")
+            .set_title("Exportar favoritos de Vela")
+            .save_file()
+        else {
+            return;
+        };
+        match fs::write(&path, bookmarks_to_html(&self.bookmarks)) {
+            Ok(_) => self.toast("Favoritos exportados en HTML. Puedes importarlos en otro navegador.", "success"),
+            Err(e) => self.toast(&format!("No se pudieron exportar los favoritos: {e}"), "error"),
+        }
+    }
+
+    fn export_backup(&mut self) {
+        let default_name = format!("vela-copia-{}.zip", chrono::Local::now().format("%Y%m%d"));
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(&default_name)
+            .set_title("Exportar copia de seguridad de Vela")
+            .save_file()
+        else {
+            return;
+        };
+        let registry = self.storage.global_root.join("profiles.json");
+        match write_profile_backup(&registry, &self.storage.root_dir(), &path) {
+            Ok(_) => self.toast("Copia de seguridad del perfil creada.", "success"),
+            Err(e) => self.toast(&format!("No se pudo crear la copia: {e}"), "error"),
+        }
+    }
+
     fn bg_file_path(&self) -> PathBuf {
         self.storage.root_dir().join("newtab-bg.img")
     }
@@ -2584,7 +2695,14 @@ impl App {
                     self.downloads.pop();
                 }
                 self.storage.save_downloads(&self.downloads);
-                self.toast(&format!("Descargando {filename}…"), "info");
+                if is_dangerous_filename(&filename) {
+                    self.toast(
+                        &format!("Atención: {filename} es un ejecutable o script. No lo abras si no confías en el sitio."),
+                        "warn",
+                    );
+                } else {
+                    self.toast(&format!("Descargando {filename}…"), "info");
+                }
                 self.push_state();
             }
             AppEvent::DownloadFinished {
@@ -3105,6 +3223,11 @@ impl App {
             }
             "choose_newtab_bg" => self.choose_newtab_bg(),
             "remove_newtab_bg" => self.remove_newtab_bg(),
+            "open_default_apps" => {
+                let _ = open::that_detached("ms-settings:defaultapps");
+            }
+            "export_bookmarks" => self.export_bookmarks(),
+            "export_backup" => self.export_backup(),
             "find_close" => {
                 self.set_find_open(window, false);
                 self.last_find = None;

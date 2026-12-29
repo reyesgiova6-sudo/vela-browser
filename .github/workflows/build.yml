@@ -21,6 +21,11 @@ jobs:
       - name: Caché de Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Auditoría de dependencias (cargo audit)
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Pruebas
         run: cargo test --release --locked
 
@@ -48,6 +53,13 @@ jobs:
           & "$env:RUNNER_TEMP\wix\wix.exe" build installer\VelaLocal.wxs -arch x64 -d Version=$version -o dist\Vela-windows-x64-local.msi
           Get-ChildItem dist\*.msi | Select-Object Name, Length
 
+      - name: Firmar release (SHA-256 + Ed25519)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          VELA_SIGNING_KEY: ${{ secrets.VELA_SIGNING_KEY }}
+        run: node scripts/sign_release.mjs
+
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
@@ -63,4 +75,6 @@ jobs:
             dist/Vela-windows-x64.msi
             dist/Vela-windows-x64-local.msi
             dist/vela.dll
+            dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig
           generate_release_notes: true

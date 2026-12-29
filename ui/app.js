@@ -59,7 +59,7 @@
     activeTabId: 0,
     settings: {
       theme: 'dark', accent: 'amber', search_engine: 'ddg', shield_enabled: true,
-      strict_tracking: true, restore_session: true, send_dnt: true, https_only: false,
+      strict_tracking: true, restore_session: true, send_dnt: true, https_only: true,
       show_top_sites: true, show_newtab_stats: true, newtab_style: 'editorial',
       show_bookmarks_bar: true,
       newtab_bg: 'default', newtab_bg_animated: true, newtab_bg_dim: 25,
@@ -165,6 +165,8 @@
   const nf = new Intl.NumberFormat('es-MX');
 
   function formatNum(n) { return nf.format(Number(n) || 0); }
+  const DANGEROUS_FILE = /\.(exe|msi|msp|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|reg|lnk|jar|apk|pif|cpl|msc|dll|iso|img|url)$/i;
+  function isDangerousFile(name) { return DANGEROUS_FILE.test(String(name || '').trim()); }
   function activeTab() { return state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0] || null; }
   function activeProfile() {
     return (state.profiles || []).find((p) => p.id === state.activeProfileId) || (state.profiles || [])[0] || { id: 'default', name: 'Principal', color: 'amber', emoji: '✦' };
@@ -1271,6 +1273,7 @@
             <span class="row-sub"><span class="host">${esc(sub)}</span></span>
           </div>
           <span class="pill ${esc(d.state)}">${esc(stateLabel)}</span>
+          ${isDangerousFile(d.filename) ? `<span class="pill failed" title="Archivo ejecutable o script: ábrelo solo si confías en el sitio">Precaución</span>` : ''}
           ${d.state === 'done' ? `<button class="btn row-action" type="button" data-action="open-download" data-id="${esc(d.id)}">Abrir</button>` : ''}
         </div>`;
       }).join('');
@@ -1405,6 +1408,17 @@
         <div class="settings-divider"></div>
         ${toggleRow('animations', 'Animaciones de interfaz', 'Transiciones suaves en paneles, pestañas y botones. Desactívalas si prefieres una respuesta instantánea.')}
         ${toggleRow('show_bookmarks_bar', 'Barra de favoritos', 'Muestra tus favoritos debajo de la barra de direcciones para abrirlos con un clic. Ctrl+clic o clic central los abre en una pestaña nueva.')}
+      </section>
+
+      <section class="setting-card wide" id="settings-daily">
+        <h3>Navegador predeterminado y copias de seguridad</h3>
+        <p>Haz que los enlaces de otras aplicaciones (WhatsApp, Discord, Word, correo…) se abran en Vela y guarda una copia de tus favoritos y datos.</p>
+        <div class="actions-row">
+          <button class="btn primary" type="button" data-action="set-default-browser">${icon('monitor')} Establecer Vela como predeterminado</button>
+          <button class="btn" type="button" data-action="export-bookmarks">${icon('download')} Exportar favoritos (HTML)</button>
+          <button class="btn" type="button" data-action="export-backup">${icon('folder')} Copia de seguridad (.zip)</button>
+        </div>
+        <p class="mini-note">Windows no permite que una app se ponga como predeterminada sola: se abrirá Configuración → Aplicaciones → Aplicaciones predeterminadas; elige «Vela» para HTTP y HTTPS (con el MSI normal o con el lanzador local ya aparece en la lista). La exportación abre un diálogo para elegir dónde guardar.</p>
       </section>
 
       <section class="setting-card">
@@ -2152,6 +2166,9 @@
       }
       case 'choose-newtab-bg': ipc({ cmd: 'choose_newtab_bg' }); break;
       case 'remove-newtab-bg': ipc({ cmd: 'remove_newtab_bg' }); break;
+      case 'set-default-browser': ipc({ cmd: 'open_default_apps' }); break;
+      case 'export-bookmarks': ipc({ cmd: 'export_bookmarks' }); break;
+      case 'export-backup': ipc({ cmd: 'export_backup' }); break;
       case 'toggle-site-shield': ipc({ cmd: 'toggle_site_shield', host: (state.shield && state.shield.siteHost) || '' }); break;
       case 'open-external':
         if (actionEl.dataset.url) ipc({ cmd: 'open_external', url: actionEl.dataset.url });

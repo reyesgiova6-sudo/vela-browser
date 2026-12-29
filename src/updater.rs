@@ -8,7 +8,7 @@
 //! Se puede desactivar la comprobación automática en Ajustes.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,6 +37,9 @@ pub struct ReleaseInfo {
     pub zip_size: u64,
     pub dll_url: Option<String>,
     pub dll_size: u64,
+    /// Manifiesto SHA-256 y su firma Ed25519 (assets de la Release).
+    pub sums_url: Option<String>,
+    pub sig_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -281,6 +284,8 @@ pub fn check() -> ReleaseCheck {
         Some((u, s)) => (Some(u), s),
         None => (None, 0),
     };
+    let sums_url = find_asset("SHA256SUMS.txt").map(|(u, _)| u);
+    let sig_url = find_asset("SHA256SUMS.txt.sig").map(|(u, _)| u);
     if zip_url.is_none() && dll_url.is_none() {
         return ReleaseCheck::Error("La release no contiene archivos para Windows.".into());
     }
@@ -297,6 +302,8 @@ pub fn check() -> ReleaseCheck {
         zip_size,
         dll_url,
         dll_size,
+        sums_url,
+        sig_url,
     };
     if is_newer(&latest, CURRENT_VERSION) {
         ReleaseCheck::Available(info)
@@ -315,9 +322,103 @@ fn looks_like_pe(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && &bytes[..2] == b"MZ"
 }
 
-/// Descarga la actualización y la deja lista en `updates/`.
-/// En modo `.exe` extrae `Vela.exe` del ZIP; en modo DLL descarga `vela.dll`.
+/// Clave pública Ed25519 (32 bytes en base64) que verifica `SHA256SUMS.txt.sig`.
+/// La privada solo existe como secreto de GitHub Actions (VELA_SIGNING_KEY).
+const SIGNING_PUBKEY_B64: &str = "T0ihNCwUD5wjBBf3u7uknpwQ3nztGX9tS3XpE1t+1zs=";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest.iter() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Comprueba la firma Ed25519 del manifiesto y que el SHA-256 del artefacto
+/// coincida con la entrada `asset_name` del manifiesto firmado.
+fn verify_manifest(
+    pubkey_b64: &str,
+    manifest: &[u8],
+    signature_b64: &str,
+    asset_name: &str,
+    artifact_bytes: &[u8],
+) -> Result<(), String> {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let engine = base64::engine::general_purpose::STANDARD;
+    let pk_raw = engine
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "clave pública de firma inválida.".to_string())?;
+    let pk: [u8; 32] = pk_raw
+        .try_into()
+        .map_err(|_| "clave pública de firma inválida.".to_string())?;
+    let sig_raw = engine
+        .decode(signature_b64.trim())
+        .map_err(|_| "firma de la release ilegible.".to_string())?;
+    let sig_bytes: [u8; 64] = sig_raw
+        .try_into()
+        .map_err(|_| "firma de la release con tamaño incorrecto.".to_string())?;
+    let verifying = VerifyingKey::from_bytes(&pk)
+        .map_err(|_| "clave pública de firma inválida.".to_string())?;
+    let signature = Signature::from_bytes(&sig_bytes);
+    verifying.verify_strict(manifest, &signature).map_err(|_| {
+        "la firma de la release no es válida (el manifiesto pudo haber sido alterado).".to_string()
+    })?;
+    let manifest_text = std::str::from_utf8(manifest)
+        .map_err(|_| "manifiesto de la release ilegible.".to_string())?;
+    let expected = manifest_text
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let hash = parts.next()?.to_ascii_lowercase();
+            let name = parts.next()?.trim_start_matches('*');
+            if name == asset_name && hash.len() == 64 {
+                Some(hash)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| format!("la release firmada no incluye el archivo {asset_name}."))?;
+    let actual = sha256_hex(artifact_bytes);
+    if actual != expected {
+        return Err(format!(
+            "el SHA-256 de {asset_name} no coincide con el manifiesto firmado."
+        ));
+    }
+    Ok(())
+}
+
+/// Descarga `SHA256SUMS.txt` y su firma de la Release y verifica `bytes`.
+fn verify_release_artifact(
+    info: &ReleaseInfo,
+    asset_name: &str,
+    bytes: &[u8],
+    pubkey_b64: &str,
+) -> Result<(), String> {
+    let sums_url = info.sums_url.as_deref().ok_or_else(|| {
+        "La release no publica SHA256SUMS.txt; no se puede verificar la actualización.".to_string()
+    })?;
+    let sig_url = info.sig_url.as_deref().ok_or_else(|| {
+        "La release no publica SHA256SUMS.txt.sig; no se puede verificar la actualización."
+            .to_string()
+    })?;
+    let manifest = http_get(sums_url, MAX_JSON)?;
+    let signature = http_get(sig_url, MAX_JSON)?;
+    let signature_text = std::str::from_utf8(&signature)
+        .map_err(|_| "firma de la release ilegible.".to_string())?;
+    verify_manifest(pubkey_b64, &manifest, signature_text, asset_name, bytes)
+}
+
+/// Descarga la actualización, verifica la firma Ed25519 del manifiesto y el
+/// SHA-256 del archivo, y la deja lista en `updates/`. En modo `.exe` extrae
+/// `Vela.exe` del ZIP; en modo DLL descarga `vela.dll`.
 pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
+    download_with_key(info, dll_mode, SIGNING_PUBKEY_B64)
+}
+
+fn download_with_key(info: &ReleaseInfo, dll_mode: bool, pubkey_b64: &str) -> DownloadResult {
     let version = sanitize_tag(&info.version);
     let dir = update_dir();
     if dll_mode {
@@ -331,14 +432,20 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
             Ok(n) => n,
             Err(e) => return DownloadResult::Error(e),
         };
-        let mut head = [0u8; 64];
-        let ok = File::open(&path)
-            .and_then(|mut f| f.read_exact(&mut head))
-            .map(|_| looks_like_pe(&head))
-            .unwrap_or(false);
-        if !ok {
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = fs::remove_file(&path);
+                return DownloadResult::Error(format!("No se pudo leer la descarga: {e}"));
+            }
+        };
+        if !looks_like_pe(&bytes) {
             let _ = fs::remove_file(&path);
             return DownloadResult::Error("El archivo descargado no es una DLL válida.".into());
+        }
+        if let Err(e) = verify_release_artifact(info, "vela.dll", &bytes, pubkey_b64) {
+            let _ = fs::remove_file(&path);
+            return DownloadResult::Error(format!("No se pudo verificar la actualización: {e}"));
         }
         return DownloadResult::Ready(UpdateArtifact {
             path: path.to_string_lossy().to_string(),
@@ -355,19 +462,20 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
     if let Err(e) = curl_fetch(url, &zip_tmp, MAX_DOWNLOAD) {
         return DownloadResult::Error(e);
     }
-    let file = match File::open(&zip_tmp) {
-        Ok(f) => f,
+    let zip_bytes = match fs::read(&zip_tmp) {
+        Ok(b) => b,
         Err(e) => {
             let _ = fs::remove_file(&zip_tmp);
-            return DownloadResult::Error(format!("No se pudo abrir el ZIP descargado: {e}"));
+            return DownloadResult::Error(format!("No se pudo leer el ZIP descargado: {e}"));
         }
     };
-    let mut archive = match zip::ZipArchive::new(file) {
+    let _ = fs::remove_file(&zip_tmp);
+    if let Err(e) = verify_release_artifact(info, "Vela-windows-x64.zip", &zip_bytes, pubkey_b64) {
+        return DownloadResult::Error(format!("No se pudo verificar la actualización: {e}"));
+    }
+    let mut archive = match zip::ZipArchive::new(Cursor::new(zip_bytes)) {
         Ok(a) => a,
-        Err(e) => {
-            let _ = fs::remove_file(&zip_tmp);
-            return DownloadResult::Error(format!("El ZIP de la actualización no es válido: {e}"));
-        }
+        Err(e) => return DownloadResult::Error(format!("El ZIP de la actualización no es válido: {e}")),
     };
     let mut exe_bytes: Option<Vec<u8>> = None;
     for i in 0..archive.len() {
@@ -377,7 +485,6 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
         if file_name == "vela.exe" {
             let mut data = Vec::new();
             if entry.take(MAX_DOWNLOAD).read_to_end(&mut data).is_err() {
-                let _ = fs::remove_file(&zip_tmp);
                 return DownloadResult::Error("No se pudo leer Vela.exe del ZIP.".into());
             }
             exe_bytes = Some(data);
@@ -385,7 +492,6 @@ pub fn download(info: &ReleaseInfo, dll_mode: bool) -> DownloadResult {
         }
     }
     drop(archive);
-    let _ = fs::remove_file(&zip_tmp);
     let Some(data) = exe_bytes else {
         return DownloadResult::Error("El ZIP no contiene Vela.exe.".into());
     };
@@ -558,6 +664,8 @@ mod tests {
 
     #[test]
     fn descarga_zip_y_dll_desde_un_servidor_local() {
+        use base64::Engine as _;
+        use ed25519_dalek::{Signer, SigningKey};
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::Arc;
@@ -578,20 +686,39 @@ mod tests {
             v.extend(std::iter::repeat(b'D').take(3000));
             v
         };
+        // Clave de prueba: el test firma su propio manifiesto y verifica con su clave pública.
+        let signing = SigningKey::from_bytes(&[7u8; 32]);
+        let engine = base64::engine::general_purpose::STANDARD;
+        let pubkey_b64 = engine.encode(signing.verifying_key().to_bytes());
+        let manifest = format!(
+            "{}  Vela-windows-x64.zip\n{}  vela.dll\n",
+            sha256_hex(&zip_bytes),
+            sha256_hex(&dll_bytes)
+        );
+        let sig_b64 = engine.encode(signing.sign(manifest.as_bytes()).to_bytes());
+        // Un manifiesto manipulado o un archivo alterado deben rechazarse.
+        assert!(verify_manifest(&pubkey_b64, manifest.as_bytes(), &sig_b64, "vela.dll", &dll_bytes).is_ok());
+        assert!(verify_manifest(&pubkey_b64, manifest.as_bytes(), &sig_b64, "vela.dll", b"MZ-alterado").is_err());
+        let other_manifest = manifest.replace("vela.dll", "otro.dll");
+        assert!(verify_manifest(&pubkey_b64, other_manifest.as_bytes(), &sig_b64, "otro.dll", &dll_bytes).is_err());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let json = format!(
-            r#"{{"tag_name":"v99.0.0","body":"Novedades de prueba","published_at":"2026-12-27T00:00:00Z","html_url":"https://example.com/release","assets":[{{"name":"Vela-windows-x64.zip","size":{},"browser_download_url":"http://127.0.0.1:{port}/Vela-test.zip"}},{{"name":"vela.dll","size":{},"browser_download_url":"http://127.0.0.1:{port}/vela-test.dll"}}]}}"#,
+            r#"{{"tag_name":"v99.0.0","body":"Novedades de prueba","published_at":"2026-12-27T00:00:00Z","html_url":"https://example.com/release","assets":[{{"name":"Vela-windows-x64.zip","size":{},"browser_download_url":"http://127.0.0.1:{port}/Vela-test.zip"}},{{"name":"vela.dll","size":{},"browser_download_url":"http://127.0.0.1:{port}/vela-test.dll"}},{{"name":"SHA256SUMS.txt","size":{},"browser_download_url":"http://127.0.0.1:{port}/SHA256SUMS.txt"}},{{"name":"SHA256SUMS.txt.sig","size":{},"browser_download_url":"http://127.0.0.1:{port}/SHA256SUMS.txt.sig"}}]}}"#,
             zip_bytes.len(),
-            dll_bytes.len()
+            dll_bytes.len(),
+            manifest.len(),
+            sig_b64.len() + 1
         );
         let json_bytes = Arc::new(json.into_bytes());
         let zip_shared = Arc::new(zip_bytes);
         let dll_shared = Arc::new(dll_bytes);
         let dll_expected = Arc::clone(&dll_shared);
+        let manifest_shared = Arc::new(manifest.into_bytes());
+        let sig_shared = Arc::new(format!("{sig_b64}\n").into_bytes());
         let server = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..16 {
                 let Ok((mut stream, _)) = listener.accept() else { break };
                 let mut buf = [0u8; 2048];
                 let n = stream.read(&mut buf).unwrap_or(0);
@@ -600,8 +727,12 @@ mod tests {
                     ("application/json", &json_bytes)
                 } else if req.starts_with("GET /Vela-test.zip") {
                     ("application/zip", &zip_shared)
-                } else {
+                } else if req.starts_with("GET /vela-test.dll") {
                     ("application/octet-stream", &dll_shared)
+                } else if req.starts_with("GET /SHA256SUMS.txt.sig") {
+                    ("text/plain", &sig_shared)
+                } else {
+                    ("text/plain", &manifest_shared)
                 };
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -622,12 +753,13 @@ mod tests {
         };
         assert_eq!(info.version, "99.0.0");
         assert!(info.notes.contains("Novedades"));
-        let zip_art = match download(&info, false) {
+        assert!(info.sums_url.is_some() && info.sig_url.is_some());
+        let zip_art = match download_with_key(&info, false, &pubkey_b64) {
             DownloadResult::Ready(a) => a,
             DownloadResult::Error(e) => panic!("error descargando zip: {e}"),
         };
         assert_eq!(fs::read(&zip_art.path).unwrap(), exe_bytes);
-        let dll_art = match download(&info, true) {
+        let dll_art = match download_with_key(&info, true, &pubkey_b64) {
             DownloadResult::Ready(a) => a,
             DownloadResult::Error(e) => panic!("error descargando dll: {e}"),
         };

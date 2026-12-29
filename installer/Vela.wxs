@@ -59,6 +59,27 @@
                     Advertise="no" />
         </File>
       </Component>
+      <Component Id="VelaIcoComponent" Directory="INSTALLFOLDER" Guid="C3D4E5F6-9DA0-4F1A-BC32-4D5E6F708193">
+        <File Id="VelaIco" Source="assets\icon.ico" Name="Vela.ico" />
+      </Component>
+      <Component Id="VelaBrowserRegistration" Directory="INSTALLFOLDER" Guid="D4E5F6A7-0EB1-4A2B-8D43-5E6F708192A4">
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML" Type="string" Value="Vela HTML Document" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML\Application" Name="ApplicationName" Type="string" Value="Vela" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML\Application" Name="ApplicationDescription" Type="string" Value="Navegador minimalista y privado" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML\Application" Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]Vela.ico,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML\DefaultIcon" Type="string" Value="[INSTALLFOLDER]Vela.ico,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\VelaHTML\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]Vela.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela" Type="string" Value="Vela" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities" Name="ApplicationName" Type="string" Value="Vela" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities" Name="ApplicationDescription" Type="string" Value="Navegador minimalista y privado para Windows" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities" Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]Vela.ico,0" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities\URLAssociations" Name="http" Type="string" Value="VelaHTML" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities\URLAssociations" Name="https" Type="string" Value="VelaHTML" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities\FileAssociations" Name=".htm" Type="string" Value="VelaHTML" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\Capabilities\FileAssociations" Name=".html" Type="string" Value="VelaHTML" />
+        <RegistryValue Root="HKCU" Key="Software\Clients\StartMenuInternet\Vela\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]Vela.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="Vela" Type="string" Value="Software\Clients\StartMenuInternet\Vela\Capabilities" />
+      </Component>
       <Component Id="StartMenuFolderComponent" Directory="VelaMenuFolder" Guid="56428B64-004A-4F3F-9D62-9A69E4E5D14C">
         <RemoveFolder Id="RemoveVelaMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\Vela" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
